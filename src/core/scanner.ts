@@ -1,10 +1,18 @@
 import {
   DETECTION_RULES,
+  extractDatabasePassword,
   isLikelyPlaceholder,
   maskSecret,
   shannonEntropy,
 } from './rules';
-import { Finding, GitFileStatus, RawMatch, RiskLevel, ScanInput } from './types';
+import {
+  Finding,
+  GitFileStatus,
+  InternalFinding,
+  RawMatch,
+  RiskLevel,
+  ScanInput,
+} from './types';
 
 export const MAX_FILE_BYTES = 1024 * 1024; // 1 MB
 
@@ -44,7 +52,7 @@ export function shouldSkipPath(filePath: string): boolean {
   const parts = norm.split('/');
   const fileName = (parts[parts.length - 1] ?? '').toLowerCase();
   if (SKIP_FILES.has(fileName)) return true;
-  return parts.slice(0, -1).some((part) => SKIP_DIRS.has(part));
+  return parts.slice(0, -1).some((part) => SKIP_DIRS.has(part.toLowerCase()));
 }
 
 export function isBinaryBuffer(buf: Uint8Array): boolean {
@@ -62,6 +70,11 @@ export function isEnvSecretFile(filePath: string): boolean {
     return false;
   }
   return base === '.env' || base.startsWith('.env.');
+}
+
+export function stripRawValue(finding: InternalFinding): Finding {
+  const { rawValue: _redacted, ...safe } = finding;
+  return safe;
 }
 
 function isFrontendBundleTrap(filePath: string, lineText: string): boolean {
@@ -129,14 +142,15 @@ function getLineText(content: string, lineStarts: number[], lineNumber: number):
   return content.slice(start, end).replace(/\r?\n$/, '');
 }
 
-function stripKnownPrefix(value: string, prefix?: string): string {
+function stripKnownPrefix(value: string, prefix?: string | string[]): string {
   if (!prefix) return value;
-  // Handle rules that cover multiple prefixes (e.g. sk-proj-, sk-svcacct-, sk_live_, rk_live_)
-  const dynamicPrefix = value.match(/^(?:sk-proj-|sk-svcacct-|sk-admin-|sk-ant-|sk-or-v1-|sb_secret_|sb_publishable_|sbp_|github_pat_|ghp_|ghs_|sk_live_|rk_live_|whsec_|xox[bp]-)/);
-  if (dynamicPrefix) {
-    return value.slice(dynamicPrefix[0].length);
+  const prefixes = Array.isArray(prefix) ? prefix : [prefix];
+  for (const p of prefixes) {
+    if (value.startsWith(p)) {
+      return value.slice(p.length);
+    }
   }
-  return value.startsWith(prefix) ? value.slice(prefix.length) : value;
+  return value;
 }
 
 export function classifyMatch(
@@ -222,14 +236,15 @@ export function classifyMatch(
   };
 }
 
-export function scanContent(input: ScanInput): Finding[] {
+/** Internal scanner retaining rawValue strictly for in-memory Git HEAD/remote verification. */
+export function scanContentInternal(input: ScanInput): InternalFinding[] {
   const { filePath, content, gitStatus } = input;
-  if (!content || shouldSkipPath(filePath)) {
+  if (!content || content.length > MAX_FILE_BYTES || shouldSkipPath(filePath)) {
     return [];
   }
 
   const lineStarts = computeLineStarts(content);
-  const findings: Finding[] = [];
+  const findings: InternalFinding[] = [];
   const occupiedRanges: Array<{ start: number; end: number }> = [];
 
   for (const rule of DETECTION_RULES) {
@@ -244,7 +259,12 @@ export function scanContent(input: ScanInput): Finding[] {
         continue;
       }
 
-      if (rule.category !== 'browser-sdk' && isLikelyPlaceholder(rawValue)) {
+      if (rule.category === 'database-url') {
+        const password = extractDatabasePassword(rawValue);
+        if (!password || isLikelyPlaceholder(password)) {
+          continue;
+        }
+      } else if (rule.category !== 'browser-sdk' && isLikelyPlaceholder(rawValue)) {
         continue;
       }
 
@@ -288,4 +308,9 @@ export function scanContent(input: ScanInput): Finding[] {
   }
 
   return findings;
+}
+
+/** Default UI-safe scanner: strips rawValue so plaintext secrets cannot leak into UI/logs. */
+export function scanContent(input: ScanInput): Finding[] {
+  return scanContentInternal(input).map(stripRawValue);
 }

@@ -5,8 +5,8 @@ export interface DetectionRule {
   provider: string;
   category: SecretCategory;
   pattern: RegExp;
-  /** Fixed prefix stripped before measuring randomness (entropy) */
-  stripPrefix?: string;
+  /** Fixed prefix(es) stripped before measuring randomness (entropy) */
+  stripPrefix?: string | string[];
   /** Minimum Shannon entropy after stripping prefix (0 disables entropy check) */
   minEntropy?: number;
   /** True for keys that can legitimately live in public browser code (e.g. Firebase AIza) */
@@ -21,6 +21,7 @@ const PLACEHOLDER_MARKERS = [
   'your-key',
   'yourkey',
   'your_api',
+  'your_pass',
   'placeholder',
   'dummy',
   'changeme',
@@ -74,13 +75,43 @@ export function isLikelyPlaceholder(value: string): boolean {
   return false;
 }
 
+function parseDatabaseAuthority(url: string): { userInfo: string; hostPort: string } | null {
+  const schemeIdx = url.indexOf('://');
+  if (schemeIdx === -1) return null;
+  const afterScheme = url.slice(schemeIdx + 3);
+  const authorityEnd = afterScheme.search(/[/?#]/);
+  const authority = authorityEnd === -1 ? afterScheme : afterScheme.slice(0, authorityEnd);
+  const atIdx = authority.lastIndexOf('@');
+  if (atIdx === -1) return null;
+  return {
+    userInfo: authority.slice(0, atIdx),
+    hostPort: authority.slice(atIdx + 1),
+  };
+}
+
+export function extractDatabasePassword(url: string): string | null {
+  const parsed = parseDatabaseAuthority(url);
+  if (!parsed) return null;
+  const colonIdx = parsed.userInfo.indexOf(':');
+  if (colonIdx === -1) return null;
+  return parsed.userInfo.slice(colonIdx + 1);
+}
+
 export function isLocalDatabaseUrl(url: string): boolean {
-  const atIndex = url.lastIndexOf('@');
-  if (atIndex === -1) return true;
-  const afterAt = url.slice(atIndex + 1);
-  const hostPort = afterAt.split('/')[0].split('?')[0];
-  const host = hostPort.replace(/^\[|\]$/g, '').split(':')[0].toLowerCase();
-  return LOCAL_DB_HOSTS.has(host);
+  const parsed = parseDatabaseAuthority(url);
+  if (!parsed) return true;
+  const { hostPort } = parsed;
+
+  let host: string;
+  if (hostPort.startsWith('[')) {
+    // Handle bracketed IPv6 hosts like [::1]:5432
+    const closeBracket = hostPort.indexOf(']');
+    host = closeBracket !== -1 ? hostPort.slice(1, closeBracket) : hostPort.slice(1);
+  } else {
+    host = hostPort.split(':')[0];
+  }
+
+  return LOCAL_DB_HOSTS.has(host.toLowerCase());
 }
 
 export function maskSecret(value: string, category: SecretCategory): string {
@@ -105,8 +136,8 @@ export const DETECTION_RULES: DetectionRule[] = [
     id: 'openai-project',
     provider: 'OpenAI',
     category: 'api-key',
-    pattern: /\bsk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,}\b/g,
-    stripPrefix: 'sk-proj-',
+    pattern: /\bsk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])/g,
+    stripPrefix: ['sk-proj-', 'sk-svcacct-', 'sk-admin-'],
     minEntropy: 3.3,
   },
   {
@@ -125,7 +156,7 @@ export const DETECTION_RULES: DetectionRule[] = [
     id: 'anthropic-key',
     provider: 'Anthropic',
     category: 'api-key',
-    pattern: /\bsk-ant-[A-Za-z0-9_-]{20,}\b/g,
+    pattern: /\bsk-ant-[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])/g,
     stripPrefix: 'sk-ant-',
     minEntropy: 3.3,
   },
@@ -189,15 +220,15 @@ export const DETECTION_RULES: DetectionRule[] = [
     id: 'supabase-secret',
     provider: 'Supabase',
     category: 'api-key',
-    pattern: /\b(?:sbp_[a-fA-F0-9]{20,}|sb_secret_[A-Za-z0-9_-]{20,})\b/g,
-    stripPrefix: 'sb_secret_',
+    pattern: /\b(?:sbp_[a-fA-F0-9]{20,}|sb_secret_[A-Za-z0-9_-]{20,})(?![A-Za-z0-9_-])/g,
+    stripPrefix: ['sb_secret_', 'sbp_'],
     minEntropy: 3.0,
   },
   {
     id: 'supabase-publishable',
     provider: 'Supabase',
     category: 'api-key',
-    pattern: /\bsb_publishable_[A-Za-z0-9_-]{20,}\b/g,
+    pattern: /\bsb_publishable_[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])/g,
     stripPrefix: 'sb_publishable_',
     minEntropy: 3.0,
     publicAmbiguous: true,
@@ -209,7 +240,7 @@ export const DETECTION_RULES: DetectionRule[] = [
     provider: 'GitHub',
     category: 'api-key',
     pattern: /\b(?:ghp_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|ghs_[A-Za-z0-9]{20,})\b/g,
-    stripPrefix: 'github_pat_',
+    stripPrefix: ['github_pat_', 'ghp_', 'ghs_'],
     minEntropy: 3.2,
   },
   {
@@ -225,14 +256,14 @@ export const DETECTION_RULES: DetectionRule[] = [
     provider: 'Stripe',
     category: 'api-key',
     pattern: /\b(?:sk_live_|rk_live_|whsec_)[A-Za-z0-9]{16,}\b/g,
-    stripPrefix: 'sk_live_',
+    stripPrefix: ['sk_live_', 'rk_live_', 'whsec_'],
     minEntropy: 3.2,
   },
   {
     id: 'sendgrid-key',
     provider: 'SendGrid',
     category: 'api-key',
-    pattern: /\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}\b/g,
+    pattern: /\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}(?![A-Za-z0-9_-])/g,
     stripPrefix: 'SG.',
     minEntropy: 3.3,
   },
@@ -240,15 +271,15 @@ export const DETECTION_RULES: DetectionRule[] = [
     id: 'slack-token',
     provider: 'Slack',
     category: 'api-key',
-    pattern: /\bxox[bp]-[A-Za-z0-9-]{20,}\b/g,
-    stripPrefix: 'xoxb-',
+    pattern: /\bxox[bp]-[A-Za-z0-9-]{20,}(?![A-Za-z0-9-])/g,
+    stripPrefix: ['xoxb-', 'xoxp-'],
     minEntropy: 3.0,
   },
   {
     id: 'google-api-key',
     provider: 'Google',
     category: 'api-key',
-    pattern: /\bAIza[0-9A-Za-z_-]{35}\b/g,
+    pattern: /\bAIza[0-9A-Za-z_-]{35}(?![A-Za-z0-9_-])/g,
     stripPrefix: 'AIza',
     minEntropy: 3.3,
     publicAmbiguous: true,
@@ -259,7 +290,7 @@ export const DETECTION_RULES: DetectionRule[] = [
     id: 'database-url',
     provider: 'Database',
     category: 'database-url',
-    pattern: /\b(?:postgresql|postgres|mongodb\+srv|mongodb|mysql|rediss|redis):\/\/[^/\s:@'"]+:[^/\s@'"]+@[^\s'"<>]+/g,
+    pattern: /\b(?:postgresql|postgres|mongodb\+srv|mongodb|mysql|rediss|redis):\/\/[^/\s:@'"`]+:[^/\s@'"`]+@[^\s'"<>`)]+/g,
     minEntropy: 0,
     validate: (val) => !isLocalDatabaseUrl(val),
   },

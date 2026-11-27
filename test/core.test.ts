@@ -16,9 +16,10 @@ const IGNORED_CLEAN_GIT: GitFileStatus = {
 const FAKE_OPENAI = 'sk-proj-' + 'K9mP2xQ7vL4nR8wT1zB5cF3hJ6yD0sA2eG9uM4kN';
 const FAKE_ANTHROPIC = 'sk-ant-' + 'api03-Q8wE2rT5yU9iO3pA6sD1fG4hJ7kL0zX9cV2bN5m';
 const FAKE_GOOGLE = 'AIza' + 'SyD8kL2mP9qR4tV7wX1zB5cF3hJ6nM0sA2e';
+const FAKE_GOOGLE_TRAILING_DASH = 'AIza' + 'SyD8kL2mP9qR4tV7wX1zB5cF3hJ6nM0sA2-';
 
 describe('API Seatbelt core scanner', () => {
-  it('catches hardcoded OpenAI key in source code as High and masks it', () => {
+  it('catches hardcoded OpenAI key in source code as High and strips rawValue', () => {
     const findings = scanContent({
       filePath: 'src/app.ts',
       content: `const apiKey = "${FAKE_OPENAI}";\n`,
@@ -27,6 +28,7 @@ describe('API Seatbelt core scanner', () => {
     assert.equal(findings[0].risk, 'high');
     assert.equal(findings[0].provider, 'OpenAI');
     assert.equal(findings[0].maskedValue, 'sk-proj...M4kN');
+    assert.equal('rawValue' in findings[0], false);
   });
 
   it('marks private key inside an ignored, never-committed .env as Safe', () => {
@@ -75,26 +77,45 @@ describe('API Seatbelt core scanner', () => {
     assert.equal(backend[0].risk, 'high');
   });
 
-  it('ignores placeholder keys and localhost database URLs', () => {
+  it('catches AIza keys that end with a hyphen (-)', () => {
     const findings = scanContent({
-      filePath: '.env.example',
+      filePath: 'server.ts',
+      content: `const GEMINI_API_KEY = "${FAKE_GOOGLE_TRAILING_DASH}";\n`,
+    });
+    assert.equal(findings.length, 1);
+    assert.equal(findings[0].risk, 'high');
+  });
+
+  it('ignores placeholder keys and localhost/IPv6/backtick database URLs', () => {
+    const findings = scanContent({
+      filePath: 'README.md',
       content: [
         'OPENAI_API_KEY=sk-proj-your_key_here_example_1234567890abcdef',
         'DATABASE_URL=postgres://admin:secretpass@localhost:5432/devdb',
+        'Use `redis://default:pass@localhost` in local dev.',
+        'IPv6 local: postgres://admin:pass@[::1]:5432/devdb',
       ].join('\n'),
     });
     assert.equal(findings.length, 0);
   });
 
-  it('catches remote Postgres URL and masks the password', () => {
+  it('catches real DB password even when the hostname contains "example"', () => {
     const findings = scanContent({
       filePath: 'src/db.ts',
-      content: `const url = "postgresql://admin:S3cr3tP9xQ@ep-cool-123.neon.tech:5432/prod";\n`,
+      content: `const url = "postgresql://admin:RealPass99!@my-example-app.supabase.co/prod";\n`,
     });
     assert.equal(findings.length, 1);
     assert.equal(findings[0].risk, 'high');
     assert.ok(findings[0].maskedValue.includes(':****@'));
-    assert.ok(!findings[0].maskedValue.includes('S3cr3tP9xQ'));
+    assert.ok(!findings[0].maskedValue.includes('RealPass99!'));
+  });
+
+  it('ignores DB URL when the password itself is a placeholder', () => {
+    const findings = scanContent({
+      filePath: '.env.example',
+      content: `DATABASE_URL=postgresql://admin:your_pass_here@ep-cool-123.neon.tech:5432/prod\n`,
+    });
+    assert.equal(findings.length, 0);
   });
 
   it('catches the git rm --cached .env trap as Critical (never Safe)', () => {
@@ -125,9 +146,11 @@ describe('API Seatbelt core scanner', () => {
     assert.equal(findings[0].risk, 'emergency');
   });
 
-  it('skips node_modules and dist folders', () => {
+  it('skips node_modules, dist, and Windows-cased Build/Dist folders', () => {
     assert.equal(shouldSkipPath('node_modules/openai/index.js'), true);
     assert.equal(shouldSkipPath('dist/bundle.js'), true);
+    assert.equal(shouldSkipPath('Dist/bundle.js'), true);
+    assert.equal(shouldSkipPath('Build/app.js'), true);
     assert.equal(shouldSkipPath('src/index.ts'), false);
   });
 });
