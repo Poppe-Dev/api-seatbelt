@@ -1,0 +1,133 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { scanContent, shouldSkipPath } from '../src/core/scanner';
+import { GitFileStatus } from '../src/core/types';
+
+const IGNORED_CLEAN_GIT: GitFileStatus = {
+  isGitRepo: true,
+  isIgnored: true,
+  isStaged: false,
+  inHead: false,
+  inRemote: false,
+  hadPriorEnvHistory: false,
+  isLatestCommitHead: false,
+};
+
+const FAKE_OPENAI = 'sk-proj-' + 'K9mP2xQ7vL4nR8wT1zB5cF3hJ6yD0sA2eG9uM4kN';
+const FAKE_ANTHROPIC = 'sk-ant-' + 'api03-Q8wE2rT5yU9iO3pA6sD1fG4hJ7kL0zX9cV2bN5m';
+const FAKE_GOOGLE = 'AIza' + 'SyD8kL2mP9qR4tV7wX1zB5cF3hJ6nM0sA2e';
+
+describe('API Seatbelt core scanner', () => {
+  it('catches hardcoded OpenAI key in source code as High and masks it', () => {
+    const findings = scanContent({
+      filePath: 'src/app.ts',
+      content: `const apiKey = "${FAKE_OPENAI}";\n`,
+    });
+    assert.equal(findings.length, 1);
+    assert.equal(findings[0].risk, 'high');
+    assert.equal(findings[0].provider, 'OpenAI');
+    assert.equal(findings[0].maskedValue, 'sk-proj...M4kN');
+  });
+
+  it('marks private key inside an ignored, never-committed .env as Safe', () => {
+    const findings = scanContent({
+      filePath: '.env',
+      content: `ANTHROPIC_API_KEY=${FAKE_ANTHROPIC}\n`,
+      gitStatus: IGNORED_CLEAN_GIT,
+    });
+    assert.equal(findings.length, 1);
+    assert.equal(findings[0].risk, 'safe');
+  });
+
+  it('flags NEXT_PUBLIC_ private key as Critical even inside an ignored .env.local', () => {
+    const findings = scanContent({
+      filePath: '.env.local',
+      content: `NEXT_PUBLIC_OPENAI_KEY=${FAKE_OPENAI}\n`,
+      gitStatus: IGNORED_CLEAN_GIT,
+    });
+    assert.equal(findings.length, 1);
+    assert.equal(findings[0].risk, 'critical');
+  });
+
+  it('flags dangerouslyAllowBrowser: true as Critical', () => {
+    const findings = scanContent({
+      filePath: 'src/chat.ts',
+      content: `const client = new OpenAI({ apiKey: key, dangerouslyAllowBrowser: true });\n`,
+    });
+    assert.equal(findings.length, 1);
+    assert.equal(findings[0].risk, 'critical');
+    assert.equal(findings[0].category, 'browser-sdk');
+  });
+
+  it('treats AIza key as Medium in frontend code, but High for backend Gemini', () => {
+    const frontend = scanContent({
+      filePath: 'client/src/firebase.ts',
+      content: `export const firebaseConfig = { apiKey: "${FAKE_GOOGLE}" };\n`,
+    });
+    assert.equal(frontend.length, 1);
+    assert.equal(frontend[0].risk, 'medium');
+
+    const backend = scanContent({
+      filePath: 'server.ts',
+      content: `const GEMINI_API_KEY = "${FAKE_GOOGLE}";\n`,
+    });
+    assert.equal(backend.length, 1);
+    assert.equal(backend[0].risk, 'high');
+  });
+
+  it('ignores placeholder keys and localhost database URLs', () => {
+    const findings = scanContent({
+      filePath: '.env.example',
+      content: [
+        'OPENAI_API_KEY=sk-proj-your_key_here_example_1234567890abcdef',
+        'DATABASE_URL=postgres://admin:secretpass@localhost:5432/devdb',
+      ].join('\n'),
+    });
+    assert.equal(findings.length, 0);
+  });
+
+  it('catches remote Postgres URL and masks the password', () => {
+    const findings = scanContent({
+      filePath: 'src/db.ts',
+      content: `const url = "postgresql://admin:S3cr3tP9xQ@ep-cool-123.neon.tech:5432/prod";\n`,
+    });
+    assert.equal(findings.length, 1);
+    assert.equal(findings[0].risk, 'high');
+    assert.ok(findings[0].maskedValue.includes(':****@'));
+    assert.ok(!findings[0].maskedValue.includes('S3cr3tP9xQ'));
+  });
+
+  it('catches the git rm --cached .env trap as Critical (never Safe)', () => {
+    const findings = scanContent({
+      filePath: '.env',
+      content: `OPENAI_API_KEY=${FAKE_OPENAI}\n`,
+      gitStatus: {
+        ...IGNORED_CLEAN_GIT,
+        hadPriorEnvHistory: true,
+      },
+    });
+    assert.equal(findings.length, 1);
+    assert.equal(findings[0].risk, 'critical');
+  });
+
+  it('escalates pushed keys to Emergency', () => {
+    const findings = scanContent({
+      filePath: 'src/app.ts',
+      content: `const key = "${FAKE_OPENAI}";\n`,
+      gitStatus: {
+        ...IGNORED_CLEAN_GIT,
+        isIgnored: false,
+        inHead: true,
+        inRemote: true,
+      },
+    });
+    assert.equal(findings.length, 1);
+    assert.equal(findings[0].risk, 'emergency');
+  });
+
+  it('skips node_modules and dist folders', () => {
+    assert.equal(shouldSkipPath('node_modules/openai/index.js'), true);
+    assert.equal(shouldSkipPath('dist/bundle.js'), true);
+    assert.equal(shouldSkipPath('src/index.ts'), false);
+  });
+});
