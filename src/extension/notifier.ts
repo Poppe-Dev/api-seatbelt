@@ -1,0 +1,148 @@
+import * as path from 'node:path';
+import * as vscode from 'vscode';
+import { Finding, RiskLevel } from '../core/types';
+
+const GROUP_WINDOW_MS = 500;
+
+interface PendingFileAlert {
+  uri: vscode.Uri;
+  relPath: string;
+  findings: Finding[];
+}
+
+function isAlertable(risk: RiskLevel): boolean {
+  return risk === 'high' || risk === 'critical' || risk === 'emergency';
+}
+
+function findingKey(uriKey: string, f: Finding): string {
+  return `${uriKey}|${f.ruleId}|${f.risk}`;
+}
+
+export class GroupedNotifier implements vscode.Disposable {
+  private readonly alertedKeys = new Set<string>();
+  private readonly pending = new Map<string, PendingFileAlert>();
+  private flushTimer: NodeJS.Timeout | undefined;
+
+  public report(uri: vscode.Uri, relPath: string, findings: Finding[]): void {
+    const uriKey = uri.toString();
+    const activeKeys = new Set<string>();
+    const newlyTriggered: Finding[] = [];
+
+    for (const f of findings) {
+      if (!isAlertable(f.risk)) continue;
+      const key = findingKey(uriKey, f);
+      activeKeys.add(key);
+      if (!this.alertedKeys.has(key)) {
+        this.alertedKeys.add(key);
+        newlyTriggered.push(f);
+      }
+    }
+
+    // Evict resolved findings so re-introduced leaks alert again
+    const prefix = `${uriKey}|`;
+    for (const key of this.alertedKeys) {
+      if (key.startsWith(prefix) && !activeKeys.has(key)) {
+        this.alertedKeys.delete(key);
+      }
+    }
+
+    if (newlyTriggered.length === 0) {
+      return;
+    }
+
+    const existing = this.pending.get(uriKey);
+    if (existing) {
+      existing.findings.push(...newlyTriggered);
+    } else {
+      this.pending.set(uriKey, { uri, relPath, findings: [...newlyTriggered] });
+    }
+
+    if (this.flushTimer) {
+      clearTimeout(this.flushTimer);
+    }
+    this.flushTimer = setTimeout(() => {
+      void this.flush();
+    }, GROUP_WINDOW_MS);
+  }
+
+  public clearFile(uriKey: string): void {
+    this.pending.delete(uriKey);
+    const prefix = `${uriKey}|`;
+    for (const key of this.alertedKeys) {
+      if (key.startsWith(prefix)) {
+        this.alertedKeys.delete(key);
+      }
+    }
+  }
+
+  private async flush(): Promise<void> {
+    this.flushTimer = undefined;
+    if (this.pending.size === 0) return;
+
+    const batch = Array.from(this.pending.values());
+    this.pending.clear();
+
+    let totalIssues = 0;
+    let hasCriticalOrHigher = false;
+    const folders = new Set<string>();
+
+    for (const item of batch) {
+      totalIssues += item.findings.length;
+      folders.add(path.posix.dirname(item.relPath));
+      if (item.findings.some((f) => f.risk === 'critical' || f.risk === 'emergency')) {
+        hasCriticalOrHigher = true;
+      }
+    }
+
+    const showBox = hasCriticalOrHigher
+      ? vscode.window.showErrorMessage
+      : vscode.window.showWarningMessage;
+
+    if (batch.length === 1) {
+      const only = batch[0];
+      const first = only.findings[0];
+      const countText =
+        only.findings.length === 1
+          ? `${first.provider} issue`
+          : `${only.findings.length} issues`;
+      const action = await showBox(
+        `API Seatbelt: ${countText} found in ${only.relPath}`,
+        'Open File',
+        'Open Problems'
+      );
+
+      if (action === 'Open File') {
+        const doc = await vscode.workspace.openTextDocument(only.uri);
+        const line = Math.max(0, first.line - 1);
+        const col = Math.max(0, first.column - 1);
+        const pos = new vscode.Position(line, col);
+        await vscode.window.showTextDocument(doc, {
+          selection: new vscode.Range(pos, pos),
+        });
+      } else if (action === 'Open Problems') {
+        await vscode.commands.executeCommand('workbench.actions.view.problems');
+      }
+      return;
+    }
+
+    const folderCount = folders.size;
+    const folderWord = folderCount === 1 ? 'folder' : 'folders';
+    const action = await showBox(
+      `API Seatbelt: ${totalIssues} issues found across ${batch.length} files (${folderCount} ${folderWord})`,
+      'Open Problems'
+    );
+
+    if (action === 'Open Problems') {
+      await vscode.commands.executeCommand('workbench.actions.view.problems');
+    }
+  }
+
+  public dispose(): void {
+    if (this.flushTimer) {
+      clearTimeout(this.flushTimer);
+      this.flushTimer = undefined;
+    }
+    this.pending.clear();
+    this.alertedKeys.clear();
+  }
+}

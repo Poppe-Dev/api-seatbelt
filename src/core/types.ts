@@ -37,9 +37,24 @@ export interface RawMatch {
   isFrontendTrap: boolean;
 }
 
-export interface Finding extends RawMatch {
+/** UI-safe finding: structurally impossible to leak plaintext secrets into logs or webviews. */
+export interface Finding {
+  ruleId: string;
+  provider: string;
+  category: SecretCategory;
+  line: number;
+  column: number;
+  length: number;
+  maskedValue: string;
+  publicAmbiguous: boolean;
+  isFrontendTrap: boolean;
   risk: RiskLevel;
   message: string;
+}
+
+/** Internal-only finding carrying rawValue strictly for in-memory Git HEAD/remote checks. */
+export interface InternalFinding extends Finding {
+  rawValue: string;
 }
 
 export interface ScanInput {
