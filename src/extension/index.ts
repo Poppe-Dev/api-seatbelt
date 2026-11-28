@@ -74,7 +74,10 @@ export function activate(context: vscode.ExtensionContext): void {
   const trackedMatchUris = new Map<string, vscode.Uri>();
   /** Git metadata per URI for the .gitignore Quick Fix provider. */
   const fileMetaCache = new Map<string, EnvFileMeta>();
+  /** Maps URI string keys back to exact vscode.Uri instances for folder-prefix cleanup. */
+  const knownUris = new Map<string, vscode.Uri>();
   const debounceTimers = new Map<string, NodeJS.Timeout>();
+  const scanVersions = new Map<string, number>();
 
   const openPanicCardFromCache = (): void => {
     const items: PanicItem[] = [];
@@ -93,17 +96,44 @@ export function activate(context: vscode.ExtensionContext): void {
 
   const clearUri = (uri: vscode.Uri): void => {
     const uriKey = uri.toString();
-    const timer = debounceTimers.get(uriKey);
-    if (timer) {
-      clearTimeout(timer);
-      debounceTimers.delete(uriKey);
+    const folderPrefix = uriKey.endsWith('/') ? uriKey : `${uriKey}/`;
+    const keysToClear = new Set<string>();
+
+    const collect = (map: Map<string, unknown>): void => {
+      for (const key of map.keys()) {
+        if (key === uriKey || key.startsWith(folderPrefix)) {
+          keysToClear.add(key);
+        }
+      }
+    };
+
+    collect(debounceTimers);
+    collect(scanVersions);
+    collect(findingsCache);
+    collect(trackedMatchUris);
+    collect(relPathCache);
+    collect(fileMetaCache);
+    collect(knownUris);
+
+    if (keysToClear.size === 0) return;
+
+    for (const key of keysToClear) {
+      const timer = debounceTimers.get(key);
+      if (timer) {
+        clearTimeout(timer);
+        debounceTimers.delete(key);
+      }
+      scanVersions.delete(key);
+      findingsCache.delete(key);
+      trackedMatchUris.delete(key);
+      relPathCache.delete(key);
+      fileMetaCache.delete(key);
+      const targetUri = knownUris.get(key) ?? vscode.Uri.parse(key);
+      knownUris.delete(key);
+      diagnostics.delete(targetUri);
+      notifier.clearFile(key);
     }
-    findingsCache.delete(uriKey);
-    relPathCache.delete(uriKey);
-    trackedMatchUris.delete(uriKey);
-    fileMetaCache.delete(uriKey);
-    diagnostics.delete(uri);
-    notifier.clearFile(uriKey);
+
     statusBar.update(findingsCache);
   };
 
@@ -119,18 +149,28 @@ export function activate(context: vscode.ExtensionContext): void {
       return;
     }
 
+    const uriKey = uri.toString();
+    knownUris.set(uriKey, uri);
+    const version = (scanVersions.get(uriKey) ?? 0) + 1;
+    scanVersions.set(uriKey, version);
+
     let buf: Buffer;
     try {
       const stat = await fs.stat(uri.fsPath);
+      if (scanVersions.get(uriKey) !== version) return;
       if (!stat.isFile() || stat.size > MAX_FILE_BYTES) {
         clearUri(uri);
         return;
       }
       buf = await fs.readFile(uri.fsPath);
     } catch {
-      clearUri(uri);
+      if (scanVersions.get(uriKey) === version) {
+        clearUri(uri);
+      }
       return;
     }
+
+    if (scanVersions.get(uriKey) !== version) return;
 
     if (isBinaryBuffer(buf)) {
       clearUri(uri);
@@ -139,23 +179,24 @@ export function activate(context: vscode.ExtensionContext): void {
 
     const content = buf.toString('utf8');
     const internalFindings = scanContentInternal({ filePath: relPath, content });
-    const uriKey = uri.toString();
 
     if (internalFindings.length === 0) {
       clearUri(uri);
       return;
     }
 
-    trackedMatchUris.set(uriKey, uri);
-    relPathCache.set(uriKey, relPath);
-
-    const { findings, isStaged, isIgnored } = await enrichFindingsWithGit(
+    const { findings, isStaged, isIgnored, isGitRepo, isTracked } = await enrichFindingsWithGit(
       uri.fsPath,
       relPath,
-      internalFindings
+      internalFindings,
+      folder.uri.fsPath
     );
 
-    fileMetaCache.set(uriKey, { isStaged, isIgnored });
+    if (scanVersions.get(uriKey) !== version) return;
+
+    trackedMatchUris.set(uriKey, uri);
+    relPathCache.set(uriKey, relPath);
+    fileMetaCache.set(uriKey, { isGitRepo, isStaged, isIgnored, isTracked });
 
     const actionable = findings.filter((f) => f.risk !== 'safe');
 
@@ -179,7 +220,13 @@ export function activate(context: vscode.ExtensionContext): void {
 
   const scheduleScan = (uri: vscode.Uri): void => {
     if (uri.scheme !== 'file') return;
+    const folder = vscode.workspace.getWorkspaceFolder(uri);
+    if (!folder) return;
+    const relPath = normalizePath(path.relative(folder.uri.fsPath, uri.fsPath));
+    if (!relPath || relPath.startsWith('..') || shouldSkipPath(relPath)) return;
+
     const uriKey = uri.toString();
+    knownUris.set(uriKey, uri);
     const existing = debounceTimers.get(uriKey);
     if (existing) {
       clearTimeout(existing);
@@ -191,8 +238,30 @@ export function activate(context: vscode.ExtensionContext): void {
     debounceTimers.set(uriKey, timer);
   };
 
+  const rescanAfterRename = async (uri: vscode.Uri): Promise<void> => {
+    if (uri.scheme !== 'file') return;
+    try {
+      const stat = await fs.stat(uri.fsPath);
+      if (stat.isFile()) {
+        scheduleScan(uri);
+      } else if (stat.isDirectory()) {
+        const files = await vscode.workspace.findFiles(
+          new vscode.RelativePattern(uri, '**/*'),
+          SKIP_GLOB,
+          500
+        );
+        for (const fileUri of files) {
+          scheduleScan(fileUri);
+        }
+      }
+    } catch {
+      // Target vanished before stat; nothing to scan
+    }
+  };
+
   const runHygieneCheck = async (): Promise<void> => {
     const seen = new Set<string>();
+    const targets: vscode.Uri[] = [];
     const results = await Promise.all(
       HYGIENE_GLOBS.map((glob) => vscode.workspace.findFiles(glob, SKIP_GLOB, 200))
     );
@@ -201,15 +270,21 @@ export function activate(context: vscode.ExtensionContext): void {
         const key = uri.toString();
         if (!seen.has(key)) {
           seen.add(key);
-          void scanUri(uri);
+          targets.push(uri);
         }
       }
     }
     for (const doc of vscode.workspace.textDocuments) {
-      if (doc.uri.scheme === 'file' && !seen.has(doc.uri.toString())) {
-        seen.add(doc.uri.toString());
-        void scanUri(doc.uri);
+      const key = doc.uri.toString();
+      if (doc.uri.scheme === 'file' && !seen.has(key)) {
+        seen.add(key);
+        targets.push(doc.uri);
       }
+    }
+
+    const CONCURRENCY = 6;
+    for (let i = 0; i < targets.length; i += CONCURRENCY) {
+      await Promise.all(targets.slice(i, i + CONCURRENCY).map((uri) => scanUri(uri)));
     }
   };
 
@@ -224,7 +299,7 @@ export function activate(context: vscode.ExtensionContext): void {
   watcher.onDidChange((uri) => scheduleScan(uri));
   watcher.onDidDelete((uri) => clearUri(uri));
 
-  // 3. Delete & rename cleanup
+  // 3. Delete & rename cleanup (handles both single files and whole folders)
   const onDelete = vscode.workspace.onDidDeleteFiles((e) => {
     for (const uri of e.files) {
       clearUri(uri);
@@ -233,7 +308,7 @@ export function activate(context: vscode.ExtensionContext): void {
   const onRename = vscode.workspace.onDidRenameFiles((e) => {
     for (const { oldUri, newUri } of e.files) {
       clearUri(oldUri);
-      scheduleScan(newUri);
+      void rescanAfterRename(newUri);
     }
   });
 

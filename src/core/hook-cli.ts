@@ -84,13 +84,6 @@ function main(): void {
     }
   }
 
-  if (warnings.length > 0) {
-    console.error('\n[API Seatbelt] Heads-up (non-blocking frontend key check):');
-    for (const { filePath, finding } of warnings) {
-      console.error(`  - ${filePath}:${finding.line} (${finding.provider} ${finding.maskedValue})`);
-    }
-  }
-
   if (blocking.length === 0) {
     if (warnings.length > 0) {
       console.error('\n[API Seatbelt] Heads-up (non-blocking frontend key check):');
@@ -122,7 +115,7 @@ function main(): void {
 
   console.error('How to fix:');
   console.error('  1. Move secrets into a Git-ignored .env file (without NEXT_PUBLIC_/VITE_ prefixes).');
-  console.error('  2. Unstage accidental files with: git reset HEAD "<file>"');
+  console.error('  2. Unstage accidental files with: git reset -- "<file>"');
   console.error('  3. Do NOT bypass with --no-verify. Remove or rotate the secret before committing.\n');
   process.exit(1);
 }

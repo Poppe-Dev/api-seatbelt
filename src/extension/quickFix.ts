@@ -6,8 +6,10 @@ import { isEnvSecretFile, normalizePath } from '../core/scanner';
 export const ADD_TO_GITIGNORE_CMD = 'apiSeatbelt.addToGitignore';
 
 export interface EnvFileMeta {
+  isGitRepo: boolean;
   isStaged: boolean;
   isIgnored: boolean;
+  isTracked: boolean;
 }
 
 export class SeatbeltQuickFixProvider implements vscode.CodeActionProvider {
@@ -28,7 +30,7 @@ export class SeatbeltQuickFixProvider implements vscode.CodeActionProvider {
     if (!isEnvSecretFile(relPath)) return [];
 
     const meta = this.getMeta(document.uri.toString());
-    if (meta?.isIgnored && !meta.isStaged) return [];
+    if (meta?.isTracked || (meta?.isIgnored && !meta.isStaged)) return [];
 
     const exactName = path.posix.basename(relPath);
     const actions: vscode.CodeAction[] = [];
@@ -90,7 +92,7 @@ export async function applyGitignoreQuickFix(
   }
 
   if (wasStaged) {
-    const unstageCmd = `git reset HEAD "${relPath}"`;
+    const unstageCmd = `git reset -- "${relPath}"`;
     const choice = await vscode.window.showWarningMessage(
       `API Seatbelt updated .gitignore, but "${relPath}" is still staged for commit. Run: ${unstageCmd}`,
       'Copy Command'

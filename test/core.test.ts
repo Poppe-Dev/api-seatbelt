@@ -153,4 +153,77 @@ describe('API Seatbelt core scanner', () => {
     assert.equal(shouldSkipPath('Build/app.js'), true);
     assert.equal(shouldSkipPath('src/index.ts'), false);
   });
+  
+  it('ignores ordinary re_* identifiers while still catching real Resend API keys', () => {
+    const safeFindings = scanContent({
+      filePath: 'src/auth.ts',
+      content: 'function re_validate_user_session(re_compute_cache_key: string) {}\n',
+    });
+    assert.equal(safeFindings.length, 0);
+
+    const realKey = 're_' + 'K9mP2xQ7_' + 'vL4nR8wT1zB5cF3hJ6yD0sA2';
+    const leakFindings = scanContent({
+      filePath: 'src/email.ts',
+      content: `const resendKey = "${realKey}";\n`,
+    });
+    assert.equal(leakFindings.length, 1);
+    assert.equal(leakFindings[0].provider, 'Resend');
+    assert.equal(leakFindings[0].risk, 'high');
+  });
+
+  it('catches and masks password-only Redis URLs without a username', () => {
+    const findings = scanContent({
+      filePath: 'src/cache.ts',
+      content: 'const url = "rediss://:SuperSecret99!@redis-prod.upstash.io:6379";\n',
+    });
+    assert.equal(findings.length, 1);
+    assert.equal(findings[0].risk, 'high');
+    assert.equal(findings[0].maskedValue, 'rediss://:****@redis-prod.upstash.io:6379');
+    assert.ok(!findings[0].maskedValue.includes('SuperSecret99!'));
+  });
+
+  it('keeps client/.env GOOGLE_API_KEY blocking and Emergency-eligible (not downgraded to medium)', () => {
+    const staged = scanContent({
+      filePath: 'client/.env',
+      content: `GOOGLE_API_KEY=${FAKE_GOOGLE}\n`,
+      gitStatus: { ...IGNORED_CLEAN_GIT, isIgnored: false, isStaged: true },
+    });
+    assert.equal(staged.length, 1);
+    assert.equal(staged[0].risk, 'high');
+    assert.ok(staged[0].message.includes('git reset -- "client/.env"'));
+
+    const pushed = scanContent({
+      filePath: 'client/.env',
+      content: `GOOGLE_API_KEY=${FAKE_GOOGLE}\n`,
+      gitStatus: { ...IGNORED_CLEAN_GIT, isIgnored: false, inHead: true, inRemote: true },
+    });
+    assert.equal(pushed.length, 1);
+    assert.equal(pushed[0].risk, 'emergency');
+  });
+
+  it('ignores dangerouslyAllowBrowser: true inside Markdown docs', () => {
+    const findings = scanContent({
+      filePath: 'README.md',
+      content: 'Catches `dangerouslyAllowBrowser: true` inside your app.\n',
+    });
+    assert.equal(findings.length, 0);
+  });
+
+  it('marks pre-git-init .env files Safe once covered by .gitignore', () => {
+    const unignored = scanContent({
+      filePath: '.env',
+      content: `OPENAI_API_KEY=${FAKE_OPENAI}\n`,
+      gitStatus: { ...IGNORED_CLEAN_GIT, isGitRepo: false, isIgnored: false },
+    });
+    assert.equal(unignored.length, 1);
+    assert.equal(unignored[0].risk, 'high');
+
+    const ignored = scanContent({
+      filePath: '.env',
+      content: `OPENAI_API_KEY=${FAKE_OPENAI}\n`,
+      gitStatus: { ...IGNORED_CLEAN_GIT, isGitRepo: false, isIgnored: true },
+    });
+    assert.equal(ignored.length, 1);
+    assert.equal(ignored[0].risk, 'safe');
+  });
 });

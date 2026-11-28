@@ -39,9 +39,9 @@ const SKIP_FILES = new Set([
 ]);
 
 const FRONTEND_ENV_PREFIX =
-  /\b(?:NEXT_PUBLIC|VITE|REACT_APP|EXPO_PUBLIC|NUXT_PUBLIC|PUBLIC)_[A-Z0-9_]*\s*[:=]/;
+  /\b(?:NEXT_PUBLIC|VITE|REACT_APP|EXPO_PUBLIC|NUXT_PUBLIC|PUBLIC)_[A-Z0-9_]*['"]?\s*[:=]/;
 
-const PRIVATE_GOOGLE_VAR = /\b(?:GEMINI|GOOGLE_AI|GENAI)[A-Z0-9_]*\s*[:=]/i;
+const PRIVATE_GOOGLE_VAR = /(?:^|[\W_])(?:GEMINI|GOOGLE_AI|GENAI)[A-Z0-9_]*['"]?\s*[:=]/i;
 
 export function normalizePath(filePath: string): string {
   return filePath.replace(/\\/g, '/').replace(/^\.\//, '');
@@ -92,6 +92,10 @@ function isFrontendPublicKeyContext(filePath: string, lineText: string): boolean
   // Explicit Gemini / Google AI variable names are always private keys
   if (PRIVATE_GOOGLE_VAR.test(lineText)) {
     return false;
+  }
+  // Inside .env* files (e.g. client/.env), only treat as frontend-public if it uses a public prefix or bundle folder
+  if (isEnvSecretFile(filePath)) {
+    return isFrontendBundleTrap(filePath, lineText);
   }
   const norm = normalizePath(filePath).toLowerCase();
   // Backend API routes and server scripts are never public browser contexts
@@ -207,11 +211,13 @@ export function classifyMatch(
     };
   }
 
-  // 6. Safe: non-frontend private key inside a verified Git-ignored, untracked, never-committed .env* file
-  if (envFile && gitStatus?.isGitRepo && gitStatus.isIgnored && !gitStatus.isStaged) {
+  // 6. Safe: non-frontend private key inside a verified .gitignore-protected, untracked, never-committed .env* file
+  if (envFile && gitStatus?.isIgnored && !gitStatus.isStaged) {
     return {
       risk: 'safe',
-      message: 'Stored safely in a Git-ignored .env file.',
+      message: gitStatus.isGitRepo
+        ? 'Stored safely in a Git-ignored .env file.'
+        : 'Protected by .gitignore (no Git repository initialized yet).',
     };
   }
 
@@ -220,7 +226,13 @@ export function classifyMatch(
     if (gitStatus?.isStaged) {
       return {
         risk: 'high',
-        message: `${match.provider} secret (${match.maskedValue}) is in a staged .env file. Add it to .gitignore and unstage it with: git reset HEAD "${normalizePath(filePath)}"`,
+        message: `${match.provider} secret (${match.maskedValue}) is in a staged .env file. Add it to .gitignore and unstage it with: git reset -- "${normalizePath(filePath)}"`,
+      };
+    }
+    if (gitStatus && !gitStatus.isGitRepo) {
+      return {
+        risk: 'high',
+        message: `${match.provider} secret (${match.maskedValue}) is inside ${normalizePath(filePath)}, which is not listed in .gitignore yet. Add it to .gitignore before initializing Git.`,
       };
     }
     return {
@@ -248,6 +260,11 @@ export function scanContentInternal(input: ScanInput): InternalFinding[] {
   const occupiedRanges: Array<{ start: number; end: number }> = [];
 
   for (const rule of DETECTION_RULES) {
+    // Browser SDK syntax can't execute in Markdown/text documentation (e.g., README.md)
+    if (rule.category === 'browser-sdk' && /\.(?:md|mdx|txt)$/i.test(filePath)) {
+      continue;
+    }
+
     const regex = new RegExp(rule.pattern.source, rule.pattern.flags);
     for (const m of content.matchAll(regex)) {
       const rawValue = m[0];
@@ -264,7 +281,11 @@ export function scanContentInternal(input: ScanInput): InternalFinding[] {
         if (!password || isLikelyPlaceholder(password)) {
           continue;
         }
-      } else if (rule.category !== 'browser-sdk' && isLikelyPlaceholder(rawValue)) {
+      } else if (
+        rule.category !== 'browser-sdk' &&
+        rule.category !== 'private-key' &&
+        isLikelyPlaceholder(rawValue)
+      ) {
         continue;
       }
 

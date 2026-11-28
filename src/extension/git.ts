@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { promisify } from 'node:util';
 import * as vscode from 'vscode';
@@ -16,6 +17,10 @@ const execFileAsync = promisify(execFile);
 interface GitExecResult {
   ok: boolean;
   stdout: string;
+}
+
+function normalizeLineEndings(text: string): string {
+  return text.replace(/\r\n/g, '\n');
 }
 
 /** Runs Git safely via execFile (never passes secrets on argv, never opens a shell window on Windows). */
@@ -42,18 +47,52 @@ async function readGitBlob(repoRoot: string, objectSpec: string): Promise<string
   }
 
   const blob = await runGit(repoRoot, ['show', objectSpec]);
-  return blob.ok ? blob.stdout : null;
+  return blob.ok ? normalizeLineEndings(blob.stdout) : null;
 }
 
-const NOT_A_GIT_REPO: GitFileStatus = {
-  isGitRepo: false,
-  isIgnored: false,
-  isStaged: false,
-  inHead: false,
-  inRemote: false,
-  hadPriorEnvHistory: false,
-  isLatestCommitHead: false,
-};
+function globToRegExp(pattern: string): RegExp {
+  const escaped = pattern.replace(/[.+^${}()|[\]\\]/g, '\\$&');
+  const regexStr = escaped.replace(/\*/g, '[^/]*').replace(/\?/g, '[^/]');
+  return new RegExp(`^${regexStr}$`, process.platform === 'win32' ? 'i' : '');
+}
+
+/** Fallback .gitignore matcher for folders that haven't run `git init` yet. */
+async function isEnvIgnoredByLocalGitignore(
+  workspaceRoot: string,
+  workspaceRelPath: string
+): Promise<boolean> {
+  if (!isEnvSecretFile(workspaceRelPath)) return false;
+
+  let content: string;
+  try {
+    content = await fs.readFile(path.join(workspaceRoot, '.gitignore'), 'utf8');
+  } catch {
+    return false;
+  }
+
+  const normRel = normalizePath(workspaceRelPath);
+  const baseName = path.posix.basename(normRel);
+  let ignored = false;
+
+  for (const rawLine of content.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+
+    const negated = line.startsWith('!');
+    const pattern = (negated ? line.slice(1) : line).trim();
+    if (!pattern || pattern.endsWith('/')) continue;
+
+    const anchored = pattern.startsWith('/') || pattern.includes('/');
+    const cleanPattern = pattern.startsWith('/') ? pattern.slice(1) : pattern;
+    const target = anchored ? normRel : baseName;
+
+    if (globToRegExp(cleanPattern).test(target)) {
+      ignored = !negated;
+    }
+  }
+
+  return ignored;
+}
 
 /**
  * Evaluates Git status in memory for matched findings, re-classifies their risk,
@@ -62,20 +101,46 @@ const NOT_A_GIT_REPO: GitFileStatus = {
 export async function enrichFindingsWithGit(
   fileFsPath: string,
   workspaceRelPath: string,
-  internalFindings: InternalFinding[]
-): Promise<{ findings: Finding[]; isStaged: boolean; isIgnored: boolean; isGitRepo: boolean }> {
+  internalFindings: InternalFinding[],
+  workspaceRoot?: string
+): Promise<{
+  findings: Finding[];
+  isStaged: boolean;
+  isIgnored: boolean;
+  isGitRepo: boolean;
+  isTracked: boolean;
+}> {
   if (internalFindings.length === 0) {
-    return { findings: [], isStaged: false, isIgnored: false, isGitRepo: false };
+    return { findings: [], isStaged: false, isIgnored: false, isGitRepo: false, isTracked: false };
   }
 
   const fileDir = path.dirname(fileFsPath);
   const topLevel = await runGit(fileDir, ['rev-parse', '--show-toplevel']);
   if (!topLevel.ok || !topLevel.stdout.trim()) {
+    const localIgnored = await isEnvIgnoredByLocalGitignore(
+      workspaceRoot ?? fileDir,
+      workspaceRelPath
+    );
+    const nonGitStatus: GitFileStatus = {
+      isGitRepo: false,
+      isIgnored: localIgnored,
+      isStaged: false,
+      inHead: false,
+      inRemote: false,
+      hadPriorEnvHistory: false,
+      isLatestCommitHead: false,
+    };
     const safe = internalFindings.map((f) => {
-      const { risk, message } = classifyMatch(f, workspaceRelPath, NOT_A_GIT_REPO);
+      const { risk, message } = classifyMatch(f, workspaceRelPath, nonGitStatus);
       return stripRawValue({ ...f, risk, message });
     });
-    return { findings: safe, isStaged: false, isIgnored: false, isGitRepo: false };
+    return {
+      findings: safe,
+      isStaged: false,
+      isIgnored: localIgnored,
+      isGitRepo: false,
+      isTracked: false,
+    };
   }
 
   const repoRoot = topLevel.stdout.trim();
@@ -103,30 +168,46 @@ export async function enrichFindingsWithGit(
   const parentContent =
     headContent !== null ? await readGitBlob(repoRoot, `HEAD~1:${gitRelPath}`) : null;
 
-  // 3. Catch the "git rm --cached .env" trap on ignored .env* files missing from HEAD
-  let hadPriorEnvHistory = false;
+  // 3. Catch the "git rm --cached .env" trap on .env* files missing from HEAD
+  let priorEnvContent: string | null = null;
   let priorEnvWasPushed = false;
-  if (isEnvSecretFile(gitRelPath) && isIgnored && headContent === null) {
-    const histRes = await runGit(repoRoot, ['log', '-n', '1', '--format=%H', '--', gitRelPath]);
+  if (isEnvSecretFile(gitRelPath) && headContent === null) {
+      const histRes = await runGit(repoRoot, [
+      'log',
+      '-n',
+      '1',
+      '--diff-filter=ACMR',
+      '--format=%H',
+      '--',
+      gitRelPath,
+    ]);
     const lastHash = histRes.ok ? histRes.stdout.trim() : '';
     if (lastHash) {
-      hadPriorEnvHistory = true;
-      const remoteBranches = await runGit(repoRoot, ['branch', '-r', '--contains', lastHash]);
-      if (remoteBranches.ok && remoteBranches.stdout.trim().length > 0) {
-        priorEnvWasPushed = true;
+      priorEnvContent = await readGitBlob(repoRoot, `${lastHash}:${gitRelPath}`);
+      if (priorEnvContent !== null) {
+        const remoteBranches = await runGit(repoRoot, ['branch', '-r', '--contains', lastHash]);
+        if (remoteBranches.ok && remoteBranches.stdout.trim().length > 0) {
+          priorEnvWasPushed = true;
+        }
       }
     }
   }
 
   // 4. Classify each finding individually and immediately strip rawValue
   const safeFindings: Finding[] = internalFindings.map((f) => {
+    const needle = normalizeLineEndings(f.rawValue);
     const inHead =
-      f.category !== 'browser-sdk' && headContent !== null && headContent.includes(f.rawValue);
+      f.category !== 'browser-sdk' && headContent !== null && headContent.includes(needle);
+    const inPriorEnv =
+      f.category !== 'browser-sdk' &&
+      priorEnvContent !== null &&
+      priorEnvContent.includes(needle);
     const inRemote =
       f.category !== 'browser-sdk' &&
-      ((remoteContent !== null && remoteContent.includes(f.rawValue)) || priorEnvWasPushed);
+      ((remoteContent !== null && remoteContent.includes(needle)) ||
+        (inPriorEnv && priorEnvWasPushed));
     const isLatestCommitHead =
-      inHead && (parentContent === null || !parentContent.includes(f.rawValue));
+      inHead && (parentContent === null || !parentContent.includes(needle));
 
     const gitStatus: GitFileStatus = {
       isGitRepo: true,
@@ -134,7 +215,7 @@ export async function enrichFindingsWithGit(
       isStaged,
       inHead,
       inRemote,
-      hadPriorEnvHistory,
+      hadPriorEnvHistory: inPriorEnv,
       isLatestCommitHead,
     };
 
@@ -142,7 +223,13 @@ export async function enrichFindingsWithGit(
     return stripRawValue({ ...f, risk, message });
   });
 
-  return { findings: safeFindings, isStaged, isIgnored, isGitRepo: true };
+  return {
+    findings: safeFindings,
+    isStaged,
+    isIgnored,
+    isGitRepo: true,
+    isTracked: headContent !== null,
+  };
 }
 
 /**

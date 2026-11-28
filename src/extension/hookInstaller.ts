@@ -13,8 +13,14 @@ const HOOK_SNIPPET = [
   MARKER_START,
   'SEATBELT_GIT_DIR="$(git rev-parse --git-dir 2>/dev/null)"',
   'if [ -n "$SEATBELT_GIT_DIR" ] && [ -f "$SEATBELT_GIT_DIR/api-seatbelt-hook.cjs" ]; then',
-  '  if command -v node >/dev/null 2>&1; then',
-  '    node "$SEATBELT_GIT_DIR/api-seatbelt-hook.cjs" || exit 1',
+  '  SEATBELT_NODE="$(command -v node 2>/dev/null || true)"',
+  '  if [ -z "$SEATBELT_NODE" ]; then',
+  '    for p in /opt/homebrew/bin/node /usr/local/bin/node "$HOME/.nvm/current/bin/node" "$HOME/.volta/bin/node" "$HOME/.fnm/current/bin/node"; do',
+  '      if [ -x "$p" ]; then SEATBELT_NODE="$p"; break; fi',
+  '    done',
+  '  fi',
+  '  if [ -n "$SEATBELT_NODE" ]; then',
+  '    "$SEATBELT_NODE" "$SEATBELT_GIT_DIR/api-seatbelt-hook.cjs" || exit 1',
   '  else',
   '    echo "API Seatbelt warning: Node.js not found in PATH; skipping pre-commit scan." >&2',
   '  fi',
@@ -124,8 +130,15 @@ export async function installPreCommitHook(context: vscode.ExtensionContext): Pr
     await fs.writeFile(preCommitPath, `#!/bin/sh\n${HOOK_SNIPPET}\n`, 'utf8');
   } else if (existing.includes(MARKER_START)) {
     await fs.copyFile(bundleSrc, hookRunnerDest);
+    const blockRegex = new RegExp(`${MARKER_START}[\\s\\S]*?${MARKER_END}`);
+    if (blockRegex.test(existing)) {
+      const refreshed = existing.replace(blockRegex, () => HOOK_SNIPPET);
+      if (refreshed !== existing) {
+        await fs.writeFile(preCommitPath, refreshed, 'utf8');
+      }
+    }
     vscode.window.showInformationMessage(
-      'API Seatbelt: Pre-commit hook is already installed — updated runner to the latest version.'
+      'API Seatbelt: Pre-commit hook updated to the latest version.'
     );
     return;
   } else {

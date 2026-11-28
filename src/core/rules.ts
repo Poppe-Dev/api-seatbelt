@@ -68,6 +68,10 @@ export function isLikelyPlaceholder(value: string): boolean {
   if (PLACEHOLDER_MARKERS.some((marker) => lower.includes(marker))) {
     return true;
   }
+  // Ignore template variables like ${DB_PASS} or <PASSWORD>
+  if (/\$\{[^}]+\}|<[^>]+>/.test(value)) {
+    return true;
+  }
   // Catch repeated single characters like "aaaaaaaaaa"
   if (/(.)\1{7,}/.test(value)) {
     return true;
@@ -122,7 +126,7 @@ export function maskSecret(value: string, category: SecretCategory): string {
     return '-----BEGIN PRIVATE KEY-----... (redacted)';
   }
   if (category === 'database-url') {
-    return value.replace(/:\/\/([^:/\s]+):([^@\s]+)@/, '://$1:****@');
+    return value.replace(/:\/\/([^:/\s]*):([^@\s]+)@/, '://$1:****@');
   }
   if (value.length <= 12) {
     return `${value.slice(0, 3)}...${value.slice(-2)}`;
@@ -196,9 +200,13 @@ export const DETECTION_RULES: DetectionRule[] = [
     id: 'resend-key',
     provider: 'Resend',
     category: 'api-key',
-    pattern: /\bre_[A-Za-z0-9_]{20,}\b/g,
+    pattern: /\bre_[A-Za-z0-9]{8,}_[A-Za-z0-9]{16,}\b/g,
     stripPrefix: 're_',
     minEntropy: 3.3,
+    validate: (val) => {
+      const payload = val.slice(3);
+      return (/[A-Z]/.test(payload) && /[a-z]/.test(payload)) || /\d/.test(payload);
+    },
   },
   {
     id: 'perplexity-key',
@@ -290,7 +298,7 @@ export const DETECTION_RULES: DetectionRule[] = [
     id: 'database-url',
     provider: 'Database',
     category: 'database-url',
-    pattern: /\b(?:postgresql|postgres|mongodb\+srv|mongodb|mysql|rediss|redis):\/\/[^/\s:@'"`]+:[^/\s@'"`]+@[^\s'"<>`)]+/g,
+    pattern: /\b(?:postgresql|postgres|mongodb\+srv|mongodb|mysql|rediss|redis):\/\/[^/\s:@'"`]*:[^/\s@'"`]+@[^\s'"<>`)]+/g,
     minEntropy: 0,
     validate: (val) => !isLocalDatabaseUrl(val),
   },

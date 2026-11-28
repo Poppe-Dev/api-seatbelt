@@ -120,6 +120,9 @@ function renderProviderLinks(items: PanicItem[]): string {
 
   const linksHtml = targetList
     .map((provider) => {
+      if (provider === 'Browser SDK') {
+        return `<li><strong>Browser SDK (<code>dangerouslyAllowBrowser&#58; true</code>):</strong> Remove this flag and move API calls to a backend server or API route. If this build was already deployed, revoke the API key used by that client too.</li>`;
+      }
       const info = PROVIDER_LINKS[provider];
       if (!info) {
         return `<li><strong>${escapeHtml(provider)}:</strong> Rotate this credential or password directly in your hosting/database dashboard.</li>`;

@@ -40,7 +40,7 @@ export class GroupedNotifier implements vscode.Disposable {
       }
     }
 
-    // Evict resolved findings so re-introduced leaks alert again
+    // Evict resolved or superseded findings so re-introduced leaks alert again
     const prefix = `${uriKey}|`;
     for (const key of this.alertedKeys) {
       if (key.startsWith(prefix) && !activeKeys.has(key)) {
@@ -48,13 +48,29 @@ export class GroupedNotifier implements vscode.Disposable {
       }
     }
 
+    // Prune resolved or superseded entries from the pending 500ms batch
+    const existing = this.pending.get(uriKey);
+    if (existing) {
+      existing.findings = existing.findings.filter((f) =>
+        activeKeys.has(findingKey(uriKey, f))
+      );
+      if (existing.findings.length === 0) {
+        this.pending.delete(uriKey);
+      }
+    }
+
     if (newlyTriggered.length === 0) {
+      if (this.pending.size === 0 && this.flushTimer) {
+        clearTimeout(this.flushTimer);
+        this.flushTimer = undefined;
+      }
       return;
     }
 
-    const existing = this.pending.get(uriKey);
-    if (existing) {
-      existing.findings.push(...newlyTriggered);
+    const current = this.pending.get(uriKey);
+    if (current) {
+      current.relPath = relPath;
+      current.findings.push(...newlyTriggered);
     } else {
       this.pending.set(uriKey, { uri, relPath, findings: [...newlyTriggered] });
     }
@@ -69,6 +85,10 @@ export class GroupedNotifier implements vscode.Disposable {
 
   public clearFile(uriKey: string): void {
     this.pending.delete(uriKey);
+    if (this.pending.size === 0 && this.flushTimer) {
+      clearTimeout(this.flushTimer);
+      this.flushTimer = undefined;
+    }
     const prefix = `${uriKey}|`;
     for (const key of this.alertedKeys) {
       if (key.startsWith(prefix)) {
@@ -96,6 +116,10 @@ export class GroupedNotifier implements vscode.Disposable {
         if (f.risk === 'emergency') hasEmergency = true;
         if (f.risk === 'critical') hasCritical = true;
       }
+    }
+
+    if (hasEmergency) {
+      this.onOpenPanicCard();
     }
 
     const showAlert = (headline: string, buttons: string[]): Thenable<string | undefined> => {
