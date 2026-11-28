@@ -3,6 +3,7 @@
   "displayName": "API Seatbelt",
   "description": "100% offline secret scanner and leak safety net for beginners.",
   "version": "1.0.0",
+  "publisher": "frozenbullet",
   "engines": {
     "vscode": "^1.146.0"
   },
