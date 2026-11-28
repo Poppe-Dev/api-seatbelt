@@ -10,7 +10,9 @@ import {
 } from '../core/scanner';
 import { Finding } from '../core/types';
 import { enrichFindingsWithGit, subscribeToGitState } from './git';
+import { installPreCommitHook } from './hookInstaller';
 import { GroupedNotifier } from './notifier';
+import { PanicCardManager, PanicItem } from './panicCard';
 import {
   ADD_TO_GITIGNORE_CMD,
   applyGitignoreQuickFix,
@@ -62,15 +64,32 @@ function toDiagnostic(finding: Finding): vscode.Diagnostic {
 export function activate(context: vscode.ExtensionContext): void {
   const diagnostics = vscode.languages.createDiagnosticCollection('api-seatbelt');
   const statusBar = new SeatbeltStatusBar();
-  const notifier = new GroupedNotifier();
+  const panicCard = new PanicCardManager();
 
   /** Actionable findings (Medium+) shown in Problems & Status Bar. */
   const findingsCache = new Map<string, Finding[]>();
+  /** Relative paths per URI for clean display on the Panic Card. */
+  const relPathCache = new Map<string, string>();
   /** Every file that currently has ANY secret match (including Safe .env files) for Git revalidation. */
   const trackedMatchUris = new Map<string, vscode.Uri>();
   /** Git metadata per URI for the .gitignore Quick Fix provider. */
   const fileMetaCache = new Map<string, EnvFileMeta>();
   const debounceTimers = new Map<string, NodeJS.Timeout>();
+
+  const openPanicCardFromCache = (): void => {
+    const items: PanicItem[] = [];
+    for (const [uriKey, list] of findingsCache.entries()) {
+      const relPath = relPathCache.get(uriKey) ?? uriKey;
+      for (const finding of list) {
+        if (finding.risk === 'emergency' || finding.risk === 'critical' || finding.risk === 'high') {
+          items.push({ relPath, finding });
+        }
+      }
+    }
+    panicCard.show(items);
+  };
+
+  const notifier = new GroupedNotifier(openPanicCardFromCache);
 
   const clearUri = (uri: vscode.Uri): void => {
     const uriKey = uri.toString();
@@ -80,6 +99,7 @@ export function activate(context: vscode.ExtensionContext): void {
       debounceTimers.delete(uriKey);
     }
     findingsCache.delete(uriKey);
+    relPathCache.delete(uriKey);
     trackedMatchUris.delete(uriKey);
     fileMetaCache.delete(uriKey);
     diagnostics.delete(uri);
@@ -126,8 +146,8 @@ export function activate(context: vscode.ExtensionContext): void {
       return;
     }
 
-    // Track this file so Git commits, pushes, and .gitignore edits revalidate it live
     trackedMatchUris.set(uriKey, uri);
+    relPathCache.set(uriKey, relPath);
 
     const { findings, isStaged, isIgnored } = await enrichFindingsWithGit(
       uri.fsPath,
@@ -241,15 +261,18 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.window.showInformationMessage('API Seatbelt: Workspace hygiene check complete.');
   });
 
-  const hookCmd = vscode.commands.registerCommand('apiSeatbelt.installHook', () => {
-    vscode.window.showInformationMessage(
-      'API Seatbelt: Pre-commit hook installer is coming in Stage 4!'
-    );
+  const hookCmd = vscode.commands.registerCommand('apiSeatbelt.installHook', async () => {
+    await installPreCommitHook(context);
+  });
+
+  const panicCmd = vscode.commands.registerCommand('apiSeatbelt.openPanicCard', () => {
+    openPanicCardFromCache();
   });
 
   context.subscriptions.push(
     diagnostics,
     statusBar,
+    panicCard,
     notifier,
     onSave,
     watcher,
@@ -260,6 +283,7 @@ export function activate(context: vscode.ExtensionContext): void {
     addGitignoreCmd,
     scanCmd,
     hookCmd,
+    panicCmd,
     {
       dispose: () => {
         for (const timer of debounceTimers.values()) {

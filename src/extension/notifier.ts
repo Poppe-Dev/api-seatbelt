@@ -23,6 +23,8 @@ export class GroupedNotifier implements vscode.Disposable {
   private readonly pending = new Map<string, PendingFileAlert>();
   private flushTimer: NodeJS.Timeout | undefined;
 
+  constructor(private readonly onOpenPanicCard: () => void) {}
+
   public report(uri: vscode.Uri, relPath: string, findings: Finding[]): void {
     const uriKey = uri.toString();
     const activeKeys = new Set<string>();
@@ -105,6 +107,7 @@ export class GroupedNotifier implements vscode.Disposable {
             detail:
               'A secret appears to be pushed to a remote repository. Revoke/delete the key immediately — creating a new key does NOT disable the old one.',
           },
+          'Open Panic Card',
           ...buttons
         );
       }
@@ -126,7 +129,9 @@ export class GroupedNotifier implements vscode.Disposable {
         ['Open File', 'Open Problems']
       );
 
-      if (action === 'Open File') {
+      if (action === 'Open Panic Card') {
+        this.onOpenPanicCard();
+      } else if (action === 'Open File') {
         const doc = await vscode.workspace.openTextDocument(only.uri);
         const line = Math.max(0, first.line - 1);
         const col = Math.max(0, first.column - 1);
@@ -147,10 +152,13 @@ export class GroupedNotifier implements vscode.Disposable {
       ['Open Problems']
     );
 
-    if (action === 'Open Problems') {
+    if (action === 'Open Panic Card') {
+      this.onOpenPanicCard();
+    } else if (action === 'Open Problems') {
       await vscode.commands.executeCommand('workbench.actions.view.problems');
     }
   }
+
   public dispose(): void {
     if (this.flushTimer) {
       clearTimeout(this.flushTimer);
