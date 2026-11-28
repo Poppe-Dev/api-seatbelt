@@ -70,20 +70,45 @@ export async function installPreCommitHook(context: vscode.ExtensionContext): Pr
   }
 
   const rawGitDir = await runGit(repoRoot, ['rev-parse', '--git-dir']);
-  const rawHooksDir = await runGit(repoRoot, ['rev-parse', '--git-path', 'hooks']);
-  if (!rawGitDir || !rawHooksDir) {
-    vscode.window.showErrorMessage('API Seatbelt: Could not locate the Git hooks directory.');
+  if (!rawGitDir) {
+    vscode.window.showErrorMessage('API Seatbelt: Could not locate the .git directory.');
     return;
   }
 
   const gitDir = path.resolve(repoRoot, rawGitDir);
-  const hooksDir = path.resolve(repoRoot, rawHooksDir);
   const hookRunnerDest = path.join(gitDir, 'api-seatbelt-hook.cjs');
-  const preCommitPath = path.join(hooksDir, 'pre-commit');
 
-  // Copy the zero-dependency offline CLI inside .git/ so it stays untracked and never breaks on extension updates
-  await fs.copyFile(bundleSrc, hookRunnerDest);
-  await fs.mkdir(hooksDir, { recursive: true });
+  // 1. Respect custom core.hooksPath (Husky, global hooks, etc.) — never silently write to .git/hooks
+  const customHooksPath = await runGit(repoRoot, ['config', '--get', 'core.hooksPath']);
+  if (customHooksPath) {
+    const choice = await vscode.window.showWarningMessage(
+      `API Seatbelt detected a custom Git hooks path ("${customHooksPath}").`,
+      {
+        modal: true,
+        detail:
+          'Writing to .git/hooks/pre-commit would be ignored by Git while core.hooksPath is active. Copy the hook snippet and paste it near the top of your custom pre-commit script (above any exit/exec lines).',
+      },
+      'Copy Snippet'
+    );
+    if (choice !== 'Copy Snippet') {
+      return;
+    }
+    await fs.copyFile(bundleSrc, hookRunnerDest);
+    await vscode.env.clipboard.writeText(HOOK_SNIPPET);
+    vscode.window.showInformationMessage(
+      `API Seatbelt installed the offline runner in .git/ and copied the snippet to your clipboard. Paste it into "${customHooksPath}/pre-commit".`
+    );
+    return;
+  }
+
+  const rawHooksDir = await runGit(repoRoot, ['rev-parse', '--git-path', 'hooks']);
+  if (!rawHooksDir) {
+    vscode.window.showErrorMessage('API Seatbelt: Could not locate the Git hooks directory.');
+    return;
+  }
+
+  const hooksDir = path.resolve(repoRoot, rawHooksDir);
+  const preCommitPath = path.join(hooksDir, 'pre-commit');
 
   let existing: string | null = null;
   try {
@@ -93,22 +118,44 @@ export async function installPreCommitHook(context: vscode.ExtensionContext): Pr
   }
 
   if (existing === null) {
-    // Always write strict LF (\n) line endings so Git Bash on Windows runs cleanly
+    await fs.copyFile(bundleSrc, hookRunnerDest);
+    await fs.mkdir(hooksDir, { recursive: true });
+    // Strict LF (\n) line endings so Git Bash on Windows executes cleanly
     await fs.writeFile(preCommitPath, `#!/bin/sh\n${HOOK_SNIPPET}\n`, 'utf8');
   } else if (existing.includes(MARKER_START)) {
+    await fs.copyFile(bundleSrc, hookRunnerDest);
     vscode.window.showInformationMessage(
       'API Seatbelt: Pre-commit hook is already installed — updated runner to the latest version.'
     );
     return;
   } else {
+    const hasEarlyExit = /^\s*(?:exit|exec)\b/m.test(existing);
+    const detail = hasEarlyExit
+      ? 'Your existing pre-commit hook contains an "exit" or "exec" statement — appending at the bottom may never run. "Copy Snippet" lets you paste API Seatbelt above it safely.'
+      : 'Choose "Copy Snippet" to place it manually near the top of .git/hooks/pre-commit, or "Append Hook" to add it to the end without overwriting your script.';
+
     const choice = await vscode.window.showWarningMessage(
-      'API Seatbelt found an existing pre-commit hook. Append API Seatbelt without overwriting your existing hook?',
-      { modal: true },
+      'API Seatbelt found an existing pre-commit hook.',
+      { modal: true, detail },
+      'Copy Snippet',
       'Append Hook'
     );
-    if (choice !== 'Append Hook') {
+
+    if (choice === 'Copy Snippet') {
+      await fs.copyFile(bundleSrc, hookRunnerDest);
+      await vscode.env.clipboard.writeText(HOOK_SNIPPET);
+      vscode.window.showInformationMessage(
+        'API Seatbelt installed the offline runner in .git/ and copied the snippet. Paste it near the top of .git/hooks/pre-commit.'
+      );
       return;
     }
+
+    if (choice !== 'Append Hook') {
+      // Cancelled — leave .git/ completely untouched
+      return;
+    }
+
+    await fs.copyFile(bundleSrc, hookRunnerDest);
     const needsNewline = existing.length > 0 && !existing.endsWith('\n');
     const updated = `${existing}${needsNewline ? '\n' : ''}\n${HOOK_SNIPPET}\n`;
     await fs.writeFile(preCommitPath, updated, 'utf8');

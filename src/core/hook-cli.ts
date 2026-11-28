@@ -21,7 +21,7 @@ const STAGED_GIT_STATUS: GitFileStatus = {
 function getStagedFiles(): string[] {
   const out = execFileSync(
     'git',
-    ['diff', '--cached', '--name-only', '--diff-filter=ACM', '-z'],
+    ['diff', '--cached', '--name-only', '--diff-filter=ACMR', '-z'],
     { encoding: 'utf8', maxBuffer: 10 * 1024 * 1024, windowsHide: true }
   );
   return out
@@ -92,12 +92,19 @@ function main(): void {
   }
 
   if (blocking.length === 0) {
+    if (warnings.length > 0) {
+      console.error('\n[API Seatbelt] Heads-up (non-blocking frontend key check):');
+      for (const { filePath, finding } of warnings) {
+        console.error(`  - ${filePath}:${finding.line} (${finding.provider} ${finding.maskedValue})`);
+      }
+    }
     process.exit(0);
   }
 
-  console.error('\n============================================================');
-  console.error(' API SEATBELT BLOCKED THIS COMMIT — SECRET DETECTED');
-  console.error('============================================================\n');
+  console.error(
+    `API SEATBELT BLOCKED THIS COMMIT — ${blocking.length} secret(s) detected (click "Show Command Output" for details)`
+  );
+  console.error('------------------------------------------------------------\n');
 
   for (const { filePath, finding } of blocking) {
     const level = finding.risk.toUpperCase();
@@ -105,10 +112,18 @@ function main(): void {
     console.error(`    ${finding.message}\n`);
   }
 
+  if (warnings.length > 0) {
+    console.error('[API Seatbelt] Also noticed (non-blocking frontend key check):');
+    for (const { filePath, finding } of warnings) {
+      console.error(`  - ${filePath}:${finding.line} (${finding.provider} ${finding.maskedValue})`);
+    }
+    console.error('');
+  }
+
   console.error('How to fix:');
   console.error('  1. Move secrets into a Git-ignored .env file (without NEXT_PUBLIC_/VITE_ prefixes).');
   console.error('  2. Unstage accidental files with: git reset HEAD "<file>"');
-  console.error('  3. False positive? Bypass once with: git commit --no-verify\n');
+  console.error('  3. Do NOT bypass with --no-verify. Remove or rotate the secret before committing.\n');
   process.exit(1);
 }
 

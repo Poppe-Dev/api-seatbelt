@@ -1,5 +1,5 @@
 import * as vscode from 'vscode';
-import { Finding } from '../core/types';
+import { Finding, RiskLevel } from '../core/types';
 
 export interface PanicItem {
   relPath: string;
@@ -10,7 +10,16 @@ interface ProviderLinks {
   keysUrl: string;
   keysLabel: string;
   billingUrl?: string;
+  spendLimitUrl?: string;
 }
+
+const SEVERITY_RANK: Record<RiskLevel, number> = {
+  safe: 0,
+  medium: 1,
+  high: 2,
+  critical: 3,
+  emergency: 4,
+};
 
 const PROVIDER_LINKS: Record<string, ProviderLinks> = {
   OpenAI: {
@@ -19,12 +28,13 @@ const PROVIDER_LINKS: Record<string, ProviderLinks> = {
     billingUrl: 'https://platform.openai.com/settings/organization/billing/overview',
   },
   Anthropic: {
-    keysUrl: 'https://console.anthropic.com/settings/keys',
-    keysLabel: 'Anthropic Console Keys',
-    billingUrl: 'https://console.anthropic.com/settings/billing',
+    keysUrl: 'https://platform.claude.com/settings/keys',
+    keysLabel: 'Claude Console Keys',
+    billingUrl: 'https://platform.claude.com/settings/billing',
+    spendLimitUrl: 'https://platform.claude.com/settings/spend-limits',
   },
   Google: {
-    keysUrl: 'https://aistudio.google.com/apikey',
+    keysUrl: 'https://aistudio.google.com/app/apikey',
     keysLabel: 'Google AI Studio Keys',
     billingUrl: 'https://console.cloud.google.com/billing',
   },
@@ -94,6 +104,16 @@ function escapeHtml(text: string): string {
     .replace(/'/g, '&#39;');
 }
 
+function sortBySeverity(items: PanicItem[]): PanicItem[] {
+  return [...items].sort((a, b) => {
+    const rankDiff = SEVERITY_RANK[b.finding.risk] - SEVERITY_RANK[a.finding.risk];
+    if (rankDiff !== 0) return rankDiff;
+    const pathDiff = a.relPath.localeCompare(b.relPath);
+    if (pathDiff !== 0) return pathDiff;
+    return a.finding.line - b.finding.line;
+  });
+}
+
 function renderProviderLinks(items: PanicItem[]): string {
   const providers = Array.from(new Set(items.map((i) => i.finding.provider)));
   const targetList = providers.length > 0 ? providers : Object.keys(PROVIDER_LINKS).slice(0, 6);
@@ -105,9 +125,12 @@ function renderProviderLinks(items: PanicItem[]): string {
         return `<li><strong>${escapeHtml(provider)}:</strong> Rotate this credential or password directly in your hosting/database dashboard.</li>`;
       }
       const billingPart = info.billingUrl
-        ? ` &middot; <a href="${info.billingUrl}">Check Billing / Limits</a>`
+        ? ` &middot; <a href="${info.billingUrl}">Check Billing</a>`
         : '';
-      return `<li><strong>${escapeHtml(provider)}:</strong> <a href="${info.keysUrl}">Revoke at ${escapeHtml(info.keysLabel)}</a>${billingPart}</li>`;
+      const spendPart = info.spendLimitUrl
+        ? ` &middot; <a href="${info.spendLimitUrl}">Spend Limits</a>`
+        : '';
+      return `<li><strong>${escapeHtml(provider)}:</strong> <a href="${info.keysUrl}">Revoke at ${escapeHtml(info.keysLabel)}</a>${billingPart}${spendPart}</li>`;
     })
     .join('');
 
@@ -116,7 +139,7 @@ function renderProviderLinks(items: PanicItem[]): string {
 
 function renderItemsTable(items: PanicItem[]): string {
   if (items.length === 0) {
-    return `<p class="muted">No active pushed secrets are currently detected in this workspace. Keep this guide handy if you ever accidentally push a key.</p>`;
+    return `<p class="muted">No active exposed secrets are currently detected in this workspace. Keep this guide handy if you ever accidentally push a key.</p>`;
   }
 
   const rows = items
@@ -146,6 +169,8 @@ function renderItemsTable(items: PanicItem[]): string {
 }
 
 function buildHtml(items: PanicItem[]): string {
+  const sorted = sortBySeverity(items);
+
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -224,17 +249,17 @@ function buildHtml(items: PanicItem[]): string {
     <p style="margin: 0;">Take a breath and follow these three steps in order. Automated bots scan public repos within seconds, so speed matters more than Git cleanup.</p>
   </div>
 
-  ${renderItemsTable(items)}
+  ${renderItemsTable(sorted)}
 
   <div class="step">
     <h2><span class="step-num">Step 1.</span> Revoke / Delete the Exposed Key Immediately</h2>
     <p class="callout">Creating a new key does NOT disable the old one. Delete or revoke the leaked key first.</p>
-    ${renderProviderLinks(items)}
+    ${renderProviderLinks(sorted)}
   </div>
 
   <div class="step">
-    <h2><span class="step-num">Step 2.</span> Check Usage &amp; Cap Your Billing</h2>
-    <p>Open your provider's billing or usage dashboard to check for unexpected spikes and set a hard monthly spending limit so a stolen key can never drain your card.</p>
+    <h2><span class="step-num">Step 2.</span> Check Usage, Spend Caps &amp; Auto-Reload</h2>
+    <p>Open your provider's billing or usage dashboard to check for unexpected spikes, set a hard monthly spending limit, and check <strong>auto-reload</strong> settings (providers like OpenAI enable automatic credit top-ups by default on prepaid accounts) so a stolen key cannot keep recharging your card.</p>
   </div>
 
   <div class="step">
