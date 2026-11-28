@@ -5,11 +5,18 @@ import {
   isBinaryBuffer,
   MAX_FILE_BYTES,
   normalizePath,
-  scanContent,
+  scanContentInternal,
   shouldSkipPath,
 } from '../core/scanner';
 import { Finding } from '../core/types';
+import { enrichFindingsWithGit, subscribeToGitState } from './git';
 import { GroupedNotifier } from './notifier';
+import {
+  ADD_TO_GITIGNORE_CMD,
+  applyGitignoreQuickFix,
+  EnvFileMeta,
+  SeatbeltQuickFixProvider,
+} from './quickFix';
 import { SeatbeltStatusBar } from './statusBar';
 
 const DEBOUNCE_MS = 400;
@@ -57,7 +64,12 @@ export function activate(context: vscode.ExtensionContext): void {
   const statusBar = new SeatbeltStatusBar();
   const notifier = new GroupedNotifier();
 
+  /** Actionable findings (Medium+) shown in Problems & Status Bar. */
   const findingsCache = new Map<string, Finding[]>();
+  /** Every file that currently has ANY secret match (including Safe .env files) for Git revalidation. */
+  const trackedMatchUris = new Map<string, vscode.Uri>();
+  /** Git metadata per URI for the .gitignore Quick Fix provider. */
+  const fileMetaCache = new Map<string, EnvFileMeta>();
   const debounceTimers = new Map<string, NodeJS.Timeout>();
 
   const clearUri = (uri: vscode.Uri): void => {
@@ -68,6 +80,8 @@ export function activate(context: vscode.ExtensionContext): void {
       debounceTimers.delete(uriKey);
     }
     findingsCache.delete(uriKey);
+    trackedMatchUris.delete(uriKey);
+    fileMetaCache.delete(uriKey);
     diagnostics.delete(uri);
     notifier.clearFile(uriKey);
     statusBar.update(findingsCache);
@@ -94,7 +108,6 @@ export function activate(context: vscode.ExtensionContext): void {
       }
       buf = await fs.readFile(uri.fsPath);
     } catch {
-      // File may have been deleted or locked mid-write
       clearUri(uri);
       return;
     }
@@ -105,9 +118,26 @@ export function activate(context: vscode.ExtensionContext): void {
     }
 
     const content = buf.toString('utf8');
-    const allFindings = scanContent({ filePath: relPath, content });
-    const actionable = allFindings.filter((f) => f.risk !== 'safe');
+    const internalFindings = scanContentInternal({ filePath: relPath, content });
     const uriKey = uri.toString();
+
+    if (internalFindings.length === 0) {
+      clearUri(uri);
+      return;
+    }
+
+    // Track this file so Git commits, pushes, and .gitignore edits revalidate it live
+    trackedMatchUris.set(uriKey, uri);
+
+    const { findings, isStaged, isIgnored } = await enrichFindingsWithGit(
+      uri.fsPath,
+      relPath,
+      internalFindings
+    );
+
+    fileMetaCache.set(uriKey, { isStaged, isIgnored });
+
+    const actionable = findings.filter((f) => f.risk !== 'safe');
 
     if (actionable.length === 0) {
       findingsCache.delete(uriKey);
@@ -119,6 +149,12 @@ export function activate(context: vscode.ExtensionContext): void {
 
     statusBar.update(findingsCache);
     notifier.report(uri, relPath, actionable);
+  };
+
+  const revalidateTrackedFiles = (): void => {
+    for (const uri of trackedMatchUris.values()) {
+      void scanUri(uri);
+    }
   };
 
   const scheduleScan = (uri: vscode.Uri): void => {
@@ -149,7 +185,6 @@ export function activate(context: vscode.ExtensionContext): void {
         }
       }
     }
-    // Also scan any currently open tabs
     for (const doc of vscode.workspace.textDocuments) {
       if (doc.uri.scheme === 'file' && !seen.has(doc.uri.toString())) {
         seen.add(doc.uri.toString());
@@ -182,7 +217,25 @@ export function activate(context: vscode.ExtensionContext): void {
     }
   });
 
-  // 4. Commands
+  // 4. Live Git & .gitignore state revalidation
+  const gitWatcher = subscribeToGitState(revalidateTrackedFiles);
+
+  // 5. Lightbulb Quick Fix for .env* files missing from .gitignore
+  const quickFixProvider = vscode.languages.registerCodeActionsProvider(
+    { scheme: 'file' },
+    new SeatbeltQuickFixProvider((uriKey) => fileMetaCache.get(uriKey)),
+    { providedCodeActionKinds: [vscode.CodeActionKind.QuickFix] }
+  );
+
+  const addGitignoreCmd = vscode.commands.registerCommand(
+    ADD_TO_GITIGNORE_CMD,
+    async (workspaceRoot: string, relPath: string, rules: string[], wasStaged: boolean) => {
+      await applyGitignoreQuickFix(workspaceRoot, relPath, rules, wasStaged);
+      revalidateTrackedFiles();
+    }
+  );
+
+  // 6. User commands
   const scanCmd = vscode.commands.registerCommand('apiSeatbelt.scanWorkspace', async () => {
     await runHygieneCheck();
     vscode.window.showInformationMessage('API Seatbelt: Workspace hygiene check complete.');
@@ -202,6 +255,9 @@ export function activate(context: vscode.ExtensionContext): void {
     watcher,
     onDelete,
     onRename,
+    gitWatcher,
+    quickFixProvider,
+    addGitignoreCmd,
     scanCmd,
     hookCmd,
     {

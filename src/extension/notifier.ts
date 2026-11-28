@@ -83,20 +83,36 @@ export class GroupedNotifier implements vscode.Disposable {
     this.pending.clear();
 
     let totalIssues = 0;
-    let hasCriticalOrHigher = false;
+    let hasEmergency = false;
+    let hasCritical = false;
     const folders = new Set<string>();
 
     for (const item of batch) {
       totalIssues += item.findings.length;
       folders.add(path.posix.dirname(item.relPath));
-      if (item.findings.some((f) => f.risk === 'critical' || f.risk === 'emergency')) {
-        hasCriticalOrHigher = true;
+      for (const f of item.findings) {
+        if (f.risk === 'emergency') hasEmergency = true;
+        if (f.risk === 'critical') hasCritical = true;
       }
     }
 
-    const showBox = hasCriticalOrHigher
-      ? vscode.window.showErrorMessage
-      : vscode.window.showWarningMessage;
+    const showAlert = (headline: string, buttons: string[]): Thenable<string | undefined> => {
+      if (hasEmergency) {
+        return vscode.window.showErrorMessage(
+          headline,
+          {
+            modal: true,
+            detail:
+              'A secret appears to be pushed to a remote repository. Revoke/delete the key immediately — creating a new key does NOT disable the old one.',
+          },
+          ...buttons
+        );
+      }
+      if (hasCritical) {
+        return vscode.window.showErrorMessage(headline, ...buttons);
+      }
+      return vscode.window.showWarningMessage(headline, ...buttons);
+    };
 
     if (batch.length === 1) {
       const only = batch[0];
@@ -105,10 +121,9 @@ export class GroupedNotifier implements vscode.Disposable {
         only.findings.length === 1
           ? `${first.provider} issue`
           : `${only.findings.length} issues`;
-      const action = await showBox(
+      const action = await showAlert(
         `API Seatbelt: ${countText} found in ${only.relPath}`,
-        'Open File',
-        'Open Problems'
+        ['Open File', 'Open Problems']
       );
 
       if (action === 'Open File') {
@@ -127,16 +142,15 @@ export class GroupedNotifier implements vscode.Disposable {
 
     const folderCount = folders.size;
     const folderWord = folderCount === 1 ? 'folder' : 'folders';
-    const action = await showBox(
+    const action = await showAlert(
       `API Seatbelt: ${totalIssues} issues found across ${batch.length} files (${folderCount} ${folderWord})`,
-      'Open Problems'
+      ['Open Problems']
     );
 
     if (action === 'Open Problems') {
       await vscode.commands.executeCommand('workbench.actions.view.problems');
     }
   }
-
   public dispose(): void {
     if (this.flushTimer) {
       clearTimeout(this.flushTimer);
