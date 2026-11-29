@@ -274,4 +274,31 @@ describe('API Seatbelt core scanner', () => {
     assert.equal(findings.length, 1);
     assert.equal(findings[0].risk, 'critical');
   });
+  
+  it('handles Windows backslash paths with spaces cleanly', () => {
+    const findings = scanContent({
+      filePath: 'My App\\Client Src\\public\\config.ts',
+      content: `const k = "${FAKE_OPENAI}";\n`,
+    });
+    assert.equal(findings.length, 1);
+    assert.equal(findings[0].risk, 'critical');
+  });
+
+  it('keeps sb_publishable_ keys Medium in standard .ts files and Safe in ignored .env', () => {
+    const pubKey = 'sb_publishable_' + 'K9mP2xQ7vL4nR8wT1zB5cF3h';
+    const tsFile = scanContent({
+      filePath: 'src/lib/supabase.ts',
+      content: `export const supabaseKey = "${pubKey}";\n`,
+    });
+    assert.equal(tsFile.length, 1);
+    assert.equal(tsFile[0].risk, 'medium');
+
+    const envFile = scanContent({
+      filePath: '.env',
+      content: `SUPABASE_PUBLISHABLE_KEY=${pubKey}\n`,
+      gitStatus: IGNORED_CLEAN_GIT,
+    });
+    assert.equal(envFile.length, 1);
+    assert.equal(envFile[0].risk, 'safe');
+  });
 });

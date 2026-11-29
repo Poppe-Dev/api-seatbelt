@@ -78,6 +78,7 @@ export function activate(context: vscode.ExtensionContext): void {
   const knownUris = new Map<string, vscode.Uri>();
   const debounceTimers = new Map<string, NodeJS.Timeout>();
   const scanVersions = new Map<string, number>();
+  let disposed = false;
 
   const openPanicCardFromCache = (): void => {
     const items: PanicItem[] = [];
@@ -163,7 +164,7 @@ export function activate(context: vscode.ExtensionContext): void {
     let buf: Buffer;
     try {
       const stat = await fs.stat(uri.fsPath);
-      if (scanVersions.get(uriKey) !== version) return;
+      if (disposed || scanVersions.get(uriKey) !== version) return; // <-- 1
       if (stat.isDirectory()) {
         scanVersions.delete(uriKey);
         knownUris.delete(uriKey);
@@ -175,13 +176,13 @@ export function activate(context: vscode.ExtensionContext): void {
       }
       buf = await fs.readFile(uri.fsPath);
     } catch {
-      if (scanVersions.get(uriKey) === version) {
+      if (!disposed && scanVersions.get(uriKey) === version) { // <-- 2
         clearUri(uri);
       }
       return;
     }
 
-    if (scanVersions.get(uriKey) !== version) return;
+    if (disposed || scanVersions.get(uriKey) !== version) return; // <-- 3
 
     if (isBinaryBuffer(buf)) {
       clearUri(uri);
@@ -203,7 +204,7 @@ export function activate(context: vscode.ExtensionContext): void {
       folder.uri.fsPath
     );
 
-    if (scanVersions.get(uriKey) !== version) return;
+    if (disposed || scanVersions.get(uriKey) !== version) return;
 
     trackedMatchUris.set(uriKey, uri);
     relPathCache.set(uriKey, relPath);
@@ -378,6 +379,7 @@ export function activate(context: vscode.ExtensionContext): void {
     panicCmd,
     {
       dispose: () => {
+        disposed = true;
         for (const timer of debounceTimers.values()) {
           clearTimeout(timer);
         }

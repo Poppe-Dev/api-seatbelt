@@ -172,10 +172,29 @@ export async function enrichFindingsWithGit(
       ])
     : [null, null];
 
+  let effectiveRemoteContent = remoteContent;
   let headIsOnRemote = false;
-  if (headContent !== null && remoteContent === null) {
-    const remoteBranches = await runGit(repoRoot, ['branch', '-r', '--contains', 'HEAD']);
-    headIsOnRemote = remoteBranches.ok && remoteBranches.stdout.trim().length > 0;
+  if (needsBlobCheck && effectiveRemoteContent === null) {
+    if (headContent !== null) {
+      const remoteBranches = await runGit(repoRoot, ['branch', '-r', '--contains', 'HEAD']);
+      headIsOnRemote = remoteBranches.ok && remoteBranches.stdout.trim().length > 0;
+    }
+    if (!headIsOnRemote) {
+      const remoteHist = await runGit(repoRoot, [
+        'log',
+        '-n',
+        '1',
+        '--remotes',
+        '--diff-filter=ACMR',
+        '--format=%H',
+        '--',
+        gitRelPath,
+      ]);
+      const remoteHash = remoteHist.ok ? remoteHist.stdout.trim() : '';
+      if (remoteHash) {
+        effectiveRemoteContent = await readGitBlob(repoRoot, `${remoteHash}:${gitRelPath}`);
+      }
+    }
   }
 
   // If the file exists in HEAD, peek at HEAD~1 once to tell whether the latest commit introduced the secret
@@ -218,7 +237,7 @@ export async function enrichFindingsWithGit(
       priorEnvContent.includes(needle);
     const inRemote =
       f.category !== 'browser-sdk' &&
-      ((remoteContent !== null && remoteContent.includes(needle)) ||
+      ((effectiveRemoteContent !== null && effectiveRemoteContent.includes(needle)) ||
         (headIsOnRemote && inHead) ||
         (inPriorEnv && priorEnvWasPushed));
     const isLatestCommitHead =

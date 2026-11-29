@@ -156,13 +156,17 @@ export class GroupedNotifier implements vscode.Disposable {
       if (action === 'Open Panic Card') {
         this.onOpenPanicCard();
       } else if (action === 'Open File') {
-        const doc = await vscode.workspace.openTextDocument(only.uri);
-        const line = Math.max(0, first.line - 1);
-        const col = Math.max(0, first.column - 1);
-        const pos = new vscode.Position(line, col);
-        await vscode.window.showTextDocument(doc, {
-          selection: new vscode.Range(pos, pos),
-        });
+        try {
+          const doc = await vscode.workspace.openTextDocument(only.uri);
+          const line = Math.max(0, first.line - 1);
+          const col = Math.max(0, first.column - 1);
+          const pos = new vscode.Position(line, col);
+          await vscode.window.showTextDocument(doc, {
+            selection: new vscode.Range(pos, pos),
+          });
+        } catch {
+          // File was deleted or moved before the user clicked Open File
+        }
       } else if (action === 'Open Problems') {
         await vscode.commands.executeCommand('workbench.actions.view.problems');
       }
