@@ -94,12 +94,18 @@ export function activate(context: vscode.ExtensionContext): void {
 
   const notifier = new GroupedNotifier(openPanicCardFromCache);
 
-  const clearUri = (uri: vscode.Uri): void => {
+  const clearUri = (uri: vscode.Uri, recursive = false): void => {
     const uriKey = uri.toString();
     const folderPrefix = uriKey.endsWith('/') ? uriKey : `${uriKey}/`;
     const keysToClear = new Set<string>();
 
     const collect = (map: Map<string, unknown>): void => {
+      if (!recursive) {
+        if (map.has(uriKey)) {
+          keysToClear.add(uriKey);
+        }
+        return;
+      }
       for (const key of map.keys()) {
         if (key === uriKey || key.startsWith(folderPrefix)) {
           keysToClear.add(key);
@@ -158,6 +164,11 @@ export function activate(context: vscode.ExtensionContext): void {
     try {
       const stat = await fs.stat(uri.fsPath);
       if (scanVersions.get(uriKey) !== version) return;
+      if (stat.isDirectory()) {
+        scanVersions.delete(uriKey);
+        knownUris.delete(uriKey);
+        return;
+      }
       if (!stat.isFile() || stat.size > MAX_FILE_BYTES) {
         clearUri(uri);
         return;
@@ -297,14 +308,15 @@ export function activate(context: vscode.ExtensionContext): void {
   const watcher = vscode.workspace.createFileSystemWatcher('**/*');
   watcher.onDidCreate((uri) => scheduleScan(uri));
   watcher.onDidChange((uri) => scheduleScan(uri));
-  watcher.onDidDelete((uri) => clearUri(uri));
+  watcher.onDidDelete((uri) => clearUri(uri, true));
 
   // 3. Delete & rename cleanup (handles both single files and whole folders)
   const onDelete = vscode.workspace.onDidDeleteFiles((e) => {
     for (const uri of e.files) {
-      clearUri(uri);
+      clearUri(uri, true);
     }
   });
+
   const onRename = vscode.workspace.onDidRenameFiles((e) => {
     for (const { oldUri, newUri } of e.files) {
       clearUri(oldUri);

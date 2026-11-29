@@ -51,8 +51,16 @@ async function readGitBlob(repoRoot: string, objectSpec: string): Promise<string
 }
 
 function globToRegExp(pattern: string): RegExp {
-  const escaped = pattern.replace(/[.+^${}()|[\]\\]/g, '\\$&');
-  const regexStr = escaped.replace(/\*/g, '[^/]*').replace(/\?/g, '[^/]');
+  const regexStr = pattern.replace(
+    /\*\*\/|\*\*|\*|\?|[.+^${}()|[\]\\]/g,
+    (token) => {
+      if (token === '**/') return '(?:.*/)?';
+      if (token === '**') return '.*';
+      if (token === '*') return '[^/]*';
+      if (token === '?') return '[^/]';
+      return `\\${token}`;
+    }
+  );
   return new RegExp(`^${regexStr}$`, process.platform === 'win32' ? 'i' : '');
 }
 
