@@ -1,7 +1,12 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { scanContent, shouldSkipPath } from '../src/core/scanner';
 import { GitFileStatus } from '../src/core/types';
+import {
+  isBinaryBuffer,
+  MAX_FILE_BYTES,
+  scanContent,
+  shouldSkipPath,
+} from '../src/core/scanner';
 
 const IGNORED_CLEAN_GIT: GitFileStatus = {
   isGitRepo: true,
@@ -225,5 +230,48 @@ describe('API Seatbelt core scanner', () => {
     });
     assert.equal(ignored.length, 1);
     assert.equal(ignored[0].risk, 'safe');
+  });
+  
+  it('scans a 500 KB single-line minified JS file in under 250 ms', () => {
+    const filler = 'var a=1;function f(x){return x+1;}'.repeat(15000);
+    const content = `${filler}const k="${FAKE_OPENAI}";`;
+    const start = performance.now();
+    const findings = scanContent({ filePath: 'src/minified.js', content });
+    const elapsedMs = performance.now() - start;
+
+    assert.equal(findings.length, 1);
+    assert.equal(findings[0].provider, 'OpenAI');
+    assert.ok(elapsedMs < 250, `Expected <250ms, took ${elapsedMs.toFixed(1)}ms`);
+  });
+
+  it('skips strings exceeding MAX_FILE_BYTES without running regexes', () => {
+    const huge = 'a'.repeat(MAX_FILE_BYTES) + FAKE_OPENAI;
+    const findings = scanContent({ filePath: 'src/huge.txt', content: huge });
+    assert.equal(findings.length, 0);
+  });
+
+  it('detects binary buffers via null bytes and passes plain UTF-8 text', () => {
+    const binary = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x00, 0x0a]);
+    const text = Buffer.from(`OPENAI_API_KEY=${FAKE_OPENAI}\n`, 'utf8');
+    assert.equal(isBinaryBuffer(binary), true);
+    assert.equal(isBinaryBuffer(text), false);
+  });
+
+  it('catches single-line escaped \\n PEM private keys in config files', () => {
+    const pem =
+      'PRIVATE_KEY="-----BEGIN PRIVATE KEY-----\\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7"';
+    const findings = scanContent({ filePath: 'src/auth.ts', content: pem });
+    assert.equal(findings.length, 1);
+    assert.equal(findings[0].category, 'private-key');
+    assert.equal(findings[0].maskedValue, '-----BEGIN PRIVATE KEY-----... (redacted)');
+  });
+
+  it('handles Windows backslash paths with spaces cleanly', () => {
+    const findings = scanContent({
+      filePath: 'My App\\Client Src\\public\\config.ts',
+      content: `const k = "${FAKE_OPENAI}";\n`,
+    });
+    assert.equal(findings.length, 1);
+    assert.equal(findings[0].risk, 'critical');
   });
 });
