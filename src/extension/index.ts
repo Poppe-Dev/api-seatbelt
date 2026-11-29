@@ -145,7 +145,7 @@ export function activate(context: vscode.ExtensionContext): void {
   };
 
   const scanUri = async (uri: vscode.Uri): Promise<void> => {
-    if (uri.scheme !== 'file') return;
+    if (disposed || uri.scheme !== 'file') return;
 
     const folder = vscode.workspace.getWorkspaceFolder(uri);
     if (!folder) return;
@@ -231,7 +231,7 @@ export function activate(context: vscode.ExtensionContext): void {
   };
 
   const scheduleScan = (uri: vscode.Uri): void => {
-    if (uri.scheme !== 'file') return;
+    if (disposed || uri.scheme !== 'file') return;
     const folder = vscode.workspace.getWorkspaceFolder(uri);
     if (!folder) return;
     const relPath = normalizePath(path.relative(folder.uri.fsPath, uri.fsPath));
