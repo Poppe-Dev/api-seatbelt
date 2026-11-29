@@ -300,7 +300,10 @@ export function activate(context: vscode.ExtensionContext): void {
   };
 
   // 1. Save listener
-  const onSave = vscode.workspace.onDidSaveTextDocument((doc) => {
+ const onSave = vscode.workspace.onDidSaveTextDocument((doc) => {
+    scheduleScan(doc.uri);
+  });
+  const onOpen = vscode.workspace.onDidOpenTextDocument((doc) => {
     scheduleScan(doc.uri);
   });
 
@@ -362,6 +365,7 @@ export function activate(context: vscode.ExtensionContext): void {
     panicCard,
     notifier,
     onSave,
+    onOpen,
     watcher,
     onDelete,
     onRename,
