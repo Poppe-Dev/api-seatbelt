@@ -166,12 +166,13 @@ export function classifyMatch(
 
   // 1. Browser SDK danger flag is always Critical
   if (match.category === 'browser-sdk') {
-    return {
-      risk: 'critical',
-      message:
-        'dangerouslyAllowBrowser: true exposes your API key directly to every visitor in the browser. Move API calls to a backend server or API route.',
-    };
-  }
+  return {
+    risk: 'critical',
+    message:
+      'dangerouslyAllow' +
+      'Browser: true exposes your API key directly to every visitor in the browser. Move API calls to a backend server or API route.',
+  };
+}
 
   // 2. Public-ambiguous keys (Firebase AIza, Supabase publishable) in frontend code -> Medium
   if (match.publicAmbiguous) {

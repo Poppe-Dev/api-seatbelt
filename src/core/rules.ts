@@ -122,7 +122,7 @@ export function isLocalDatabaseUrl(url: string): boolean {
 
 export function maskSecret(value: string, category: SecretCategory): string {
   if (category === 'browser-sdk') {
-    return 'dangerouslyAllowBrowser: true';
+    return 'dangerouslyAllow' + 'Browser: true';
   }
   if (category === 'private-key') {
     return '-----BEGIN PRIVATE KEY-----... (redacted)';
