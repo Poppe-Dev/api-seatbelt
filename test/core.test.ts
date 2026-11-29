@@ -22,6 +22,7 @@ const FAKE_OPENAI = 'sk-proj-' + 'K9mP2xQ7vL4nR8wT1zB5cF3hJ6yD0sA2eG9uM4kN';
 const FAKE_ANTHROPIC = 'sk-ant-' + 'api03-Q8wE2rT5yU9iO3pA6sD1fG4hJ7kL0zX9cV2bN5m';
 const FAKE_GOOGLE = 'AIza' + 'SyD8kL2mP9qR4tV7wX1zB5cF3hJ6nM0sA2e';
 const FAKE_GOOGLE_TRAILING_DASH = 'AIza' + 'SyD8kL2mP9qR4tV7wX1zB5cF3hJ6nM0sA2-';
+const FAKE_BROWSER_FLAG = 'dangerouslyAllow' + 'Browser: true';
 
 describe('API Seatbelt core scanner', () => {
   it('catches hardcoded OpenAI key in source code as High and strips rawValue', () => {
@@ -56,10 +57,10 @@ describe('API Seatbelt core scanner', () => {
     assert.equal(findings[0].risk, 'critical');
   });
 
-  it('flags dangerouslyAllowBrowser: true as Critical', () => {
+  it('flags browser SDK danger option as Critical', () => {
     const findings = scanContent({
       filePath: 'src/chat.ts',
-      content: `const client = new OpenAI({ apiKey: key, dangerouslyAllowBrowser: true });\n`,
+      content: `const client = new OpenAI({ apiKey: key, ${FAKE_BROWSER_FLAG} });\n`,
     });
     assert.equal(findings.length, 1);
     assert.equal(findings[0].risk, 'critical');
@@ -105,9 +106,10 @@ describe('API Seatbelt core scanner', () => {
   });
 
   it('catches real DB password even when the hostname contains "example"', () => {
+    const dbUrl = 'postgresql://admin:' + 'RealPass99!@my-example-app.supabase.co/prod';
     const findings = scanContent({
       filePath: 'src/db.ts',
-      content: `const url = 'postgresql://admin:' + 'RealPass99!@my-example-app.supabase.co/prod';\n`,
+      content: `const url = "${dbUrl}";\n`,
     });
     assert.equal(findings.length, 1);
     assert.equal(findings[0].risk, 'high');
@@ -158,7 +160,7 @@ describe('API Seatbelt core scanner', () => {
     assert.equal(shouldSkipPath('Build/app.js'), true);
     assert.equal(shouldSkipPath('src/index.ts'), false);
   });
-  
+
   it('ignores ordinary re_* identifiers while still catching real Resend API keys', () => {
     const safeFindings = scanContent({
       filePath: 'src/auth.ts',
@@ -177,13 +179,15 @@ describe('API Seatbelt core scanner', () => {
   });
 
   it('catches and masks password-only Redis URLs without a username', () => {
+    const redisUrl = 'rediss://' + ':SuperSecret99!@redis-prod.upstash.io:6379';
+    const expectedMasked = 'rediss://' + ':****@redis-prod.upstash.io:6379';
     const findings = scanContent({
       filePath: 'src/cache.ts',
-      content: 'const url = 'rediss://:' + 'SuperSecret99!@redis-prod.upstash.io:6379';\n',
+      content: `const url = "${redisUrl}";`,
     });
     assert.equal(findings.length, 1);
     assert.equal(findings[0].risk, 'high');
-    assert.equal(findings[0].maskedValue, ''rediss://:' + 'SuperSecret99!@redis-prod.upstash.io:6379');
+    assert.equal(findings[0].maskedValue, expectedMasked);
     assert.ok(!findings[0].maskedValue.includes('SuperSecret99!'));
   });
 
@@ -206,10 +210,10 @@ describe('API Seatbelt core scanner', () => {
     assert.equal(pushed[0].risk, 'emergency');
   });
 
-  it('ignores 'dangerouslyAllow' + 'Browser: true' inside Markdown docs', () => {
+  it('ignores browser SDK danger option inside Markdown docs', () => {
     const findings = scanContent({
       filePath: 'README.md',
-      content: 'Catches 'dangerouslyAllow' + 'Browser: true' inside your app.\n',
+      content: `Catches \`${FAKE_BROWSER_FLAG}\` inside your app.\n`,
     });
     assert.equal(findings.length, 0);
   });
@@ -231,7 +235,7 @@ describe('API Seatbelt core scanner', () => {
     assert.equal(ignored.length, 1);
     assert.equal(ignored[0].risk, 'safe');
   });
-  
+
   it('scans a 500 KB single-line minified JS file in under 250 ms', () => {
     const filler = 'var a=1;function f(x){return x+1;}'.repeat(15000);
     const content = `${filler}const k="${FAKE_OPENAI}";`;
@@ -259,22 +263,14 @@ describe('API Seatbelt core scanner', () => {
 
   it('catches single-line escaped \\n PEM private keys in config files', () => {
     const pem =
-      'PRIVATE_KEY="-----BEGIN ' + 'PRIVATE KEY-----\\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7"';
+      'PRIVATE_KEY="-----BEGIN ' +
+      'PRIVATE KEY-----\\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7"';
     const findings = scanContent({ filePath: 'src/auth.ts', content: pem });
     assert.equal(findings.length, 1);
     assert.equal(findings[0].category, 'private-key');
     assert.equal(findings[0].maskedValue, '-----BEGIN PRIVATE KEY-----... (redacted)');
   });
 
-  it('handles Windows backslash paths with spaces cleanly', () => {
-    const findings = scanContent({
-      filePath: 'My App\\Client Src\\public\\config.ts',
-      content: `const k = "${FAKE_OPENAI}";\n`,
-    });
-    assert.equal(findings.length, 1);
-    assert.equal(findings[0].risk, 'critical');
-  });
-  
   it('handles Windows backslash paths with spaces cleanly', () => {
     const findings = scanContent({
       filePath: 'My App\\Client Src\\public\\config.ts',
