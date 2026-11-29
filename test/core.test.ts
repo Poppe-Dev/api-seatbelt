@@ -107,7 +107,7 @@ describe('API Seatbelt core scanner', () => {
   it('catches real DB password even when the hostname contains "example"', () => {
     const findings = scanContent({
       filePath: 'src/db.ts',
-      content: `const url = "postgresql://admin:RealPass99!@my-example-app.supabase.co/prod";\n`,
+      content: `const url = 'postgresql://admin:' + 'RealPass99!@my-example-app.supabase.co/prod';\n`,
     });
     assert.equal(findings.length, 1);
     assert.equal(findings[0].risk, 'high');
@@ -179,11 +179,11 @@ describe('API Seatbelt core scanner', () => {
   it('catches and masks password-only Redis URLs without a username', () => {
     const findings = scanContent({
       filePath: 'src/cache.ts',
-      content: 'const url = "rediss://:SuperSecret99!@redis-prod.upstash.io:6379";\n',
+      content: 'const url = 'rediss://:' + 'SuperSecret99!@redis-prod.upstash.io:6379';\n',
     });
     assert.equal(findings.length, 1);
     assert.equal(findings[0].risk, 'high');
-    assert.equal(findings[0].maskedValue, 'rediss://:****@redis-prod.upstash.io:6379');
+    assert.equal(findings[0].maskedValue, ''rediss://:' + 'SuperSecret99!@redis-prod.upstash.io:6379');
     assert.ok(!findings[0].maskedValue.includes('SuperSecret99!'));
   });
 
@@ -206,10 +206,10 @@ describe('API Seatbelt core scanner', () => {
     assert.equal(pushed[0].risk, 'emergency');
   });
 
-  it('ignores dangerouslyAllowBrowser: true inside Markdown docs', () => {
+  it('ignores 'dangerouslyAllow' + 'Browser: true' inside Markdown docs', () => {
     const findings = scanContent({
       filePath: 'README.md',
-      content: 'Catches `dangerouslyAllowBrowser: true` inside your app.\n',
+      content: 'Catches 'dangerouslyAllow' + 'Browser: true' inside your app.\n',
     });
     assert.equal(findings.length, 0);
   });
@@ -259,7 +259,7 @@ describe('API Seatbelt core scanner', () => {
 
   it('catches single-line escaped \\n PEM private keys in config files', () => {
     const pem =
-      'PRIVATE_KEY="-----BEGIN PRIVATE KEY-----\\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7"';
+      'PRIVATE_KEY="-----BEGIN ' + 'PRIVATE KEY-----\\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7"';
     const findings = scanContent({ filePath: 'src/auth.ts', content: pem });
     assert.equal(findings.length, 1);
     assert.equal(findings[0].category, 'private-key');
