@@ -4,9 +4,32 @@
 
 Built for beginners, indie builders, and anyone coding alongside AI assistants—and clean enough for experienced devs who want a lightweight safety net with zero bloat.
 
-<!-- TIP: Drop a 20-second demo GIF right here once you record one:
-![API Seatbelt Demo]
--->
+## See It in Action
+
+### 1. Context-Aware Frontend Warnings (Medium)
+Public browser keys (like Firebase `AIza...` keys) in frontend code get a calm **Medium** reminder instead of a false-positive panic—while backend keys stay strictly protected.
+
+<img src="assets/demo-1-frontend-key.png" alt="Frontend Key Warning" width="1400" />
+
+### 2. One-Click `.gitignore` Quick Fix (High)
+When a secret sits in an unignored `.env` file, API Seatbelt flags it immediately and offers a one-click Quick Fix to add `.env` (or `.env*` while keeping `.env.example`) to `.gitignore`.
+
+<img src="assets/demo-2-quickfix.png" alt="One-Click Gitignore Quick Fix" width="1400" />
+
+### 3. Frontend Bundle Trap Detection (Critical)
+Even inside a Git-ignored `.env`, prefixing a private key with `NEXT_PUBLIC_` or `VITE_` bundles it straight into client JavaScript. API Seatbelt catches it as **Critical**.
+
+<img src="assets/demo-3-frontend-trap.png" alt="Frontend Bundle Trap" width="1400" />
+
+### 4. Local Pre-Commit Hook Guard
+If a hardcoded key or `dangerouslyAllowBrowser: true` slips into staged changes, the built-in pre-commit hook blocks the commit before the secret ever enters Git history.
+
+<img src="assets/demo-4-precommit-hook.png" alt="Pre-Commit Hook Block" width="1400" />
+
+### 5. 3-Step Leak Recovery Panic Card
+When a secret is exposed, open the **3-Step Panic Card** for a calm, ordered checklist: revoke the leaked key first (with direct provider links), check billing/spend caps, and clean up safely.
+
+<img src="assets/demo-5-panic-card.png" alt="3-Step Panic Card" width="1400" />
 
 ---
 
