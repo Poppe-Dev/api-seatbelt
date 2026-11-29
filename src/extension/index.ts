@@ -238,6 +238,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
     const uriKey = uri.toString();
     knownUris.set(uriKey, uri);
+    scanVersions.set(uriKey, (scanVersions.get(uriKey) ?? 0) + 1);
     const existing = debounceTimers.get(uriKey);
     if (existing) {
       clearTimeout(existing);
