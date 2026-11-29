@@ -157,7 +157,7 @@ export async function enrichFindingsWithGit(
   // 1. Check ignore & staged status (fast, path-only)
   const [ignoreRes, stagedRes] = await Promise.all([
     runGit(repoRoot, ['check-ignore', '-q', '--', gitRelPath]),
-    runGit(repoRoot, ['diff', '--cached', '--name-only', '--', gitRelPath]),
+    runGit(repoRoot, ['diff', '--cached', '--name-only', '--diff-filter=ACMR', '--', gitRelPath]),
   ]);
 
   const isIgnored = ignoreRes.ok;

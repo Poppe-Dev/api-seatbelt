@@ -15,7 +15,7 @@ function isAlertable(risk: RiskLevel): boolean {
 }
 
 function findingKey(uriKey: string, f: Finding): string {
-  return `${uriKey}|${f.ruleId}|${f.risk}`;
+  return `${uriKey}|${f.ruleId}|${f.risk}|${f.maskedValue}`;
 }
 
 export class GroupedNotifier implements vscode.Disposable {

@@ -322,7 +322,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
   const onRename = vscode.workspace.onDidRenameFiles((e) => {
     for (const { oldUri, newUri } of e.files) {
-      clearUri(oldUri);
+      clearUri(oldUri, true);
       void rescanAfterRename(newUri);
     }
   });
