@@ -203,7 +203,9 @@ export function classifyMatch(
   // 5. Critical: committed locally in Git history (not yet pushed)
   if (gitStatus?.inHead || gitStatus?.hadPriorEnvHistory) {
     const recovery = gitStatus.isLatestCommitHead
-      ? `Fix the file, then run: git add "${normalizePath(filePath)}" && git commit --amend --no-edit`
+      ? envFile
+        ? `Add it to .gitignore, then run: git rm --cached "${normalizePath(filePath)}" && git commit --amend --no-edit`
+        : `Fix the file, then run: git add "${normalizePath(filePath)}" && git commit --amend --no-edit`
       : 'Deleting the key in a new commit or running git rm --cached will NOT erase it from Git history. Remove it and rotate the key before pushing.';
     return {
       risk: 'critical',

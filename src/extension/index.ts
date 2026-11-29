@@ -311,9 +311,9 @@ export function activate(context: vscode.ExtensionContext): void {
 
   // 2. Background disk watcher (catches silent AI agent edits in closed files)
   const watcher = vscode.workspace.createFileSystemWatcher('**/*');
-  watcher.onDidCreate((uri) => scheduleScan(uri));
-  watcher.onDidChange((uri) => scheduleScan(uri));
-  watcher.onDidDelete((uri) => clearUri(uri, true));
+  const onWatcherCreate = watcher.onDidCreate((uri) => scheduleScan(uri));
+  const onWatcherChange = watcher.onDidChange((uri) => scheduleScan(uri));
+  const onWatcherDelete = watcher.onDidDelete((uri) => clearUri(uri, true));
 
   // 3. Delete & rename cleanup (handles both single files and whole folders)
   const onDelete = vscode.workspace.onDidDeleteFiles((e) => {
@@ -369,6 +369,9 @@ export function activate(context: vscode.ExtensionContext): void {
     onSave,
     onOpen,
     watcher,
+    onWatcherCreate,
+    onWatcherChange,
+    onWatcherDelete,
     onDelete,
     onRename,
     gitWatcher,

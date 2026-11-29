@@ -297,4 +297,33 @@ describe('API Seatbelt core scanner', () => {
     assert.equal(envFile.length, 1);
     assert.equal(envFile[0].risk, 'safe');
   });
+
+  it('catches DB URLs whose raw password contains ? or #', () => {
+    const dbUrl = 'postgresql://admin:' + 'Raw?Pass#99!@db.supabase.co:5432/prod';
+    const findings = scanContent({
+      filePath: 'src/db.ts',
+      content: `const url = "${dbUrl}";\n`,
+    });
+    assert.equal(findings.length, 1);
+    assert.equal(findings[0].risk, 'high');
+    assert.ok(!findings[0].maskedValue.includes('Raw?Pass#99!'));
+  });
+
+  it('advises git rm --cached --amend when a .env file is committed in latest HEAD', () => {
+    const findings = scanContent({
+      filePath: '.env',
+      content: `OPENAI_API_KEY=${FAKE_OPENAI}\n`,
+      gitStatus: {
+        ...IGNORED_CLEAN_GIT,
+        isIgnored: false,
+        inHead: true,
+        isLatestCommitHead: true,
+      },
+    });
+    assert.equal(findings.length, 1);
+    assert.equal(findings[0].risk, 'critical');
+    assert.ok(
+      findings[0].message.includes('git rm --cached ".env" && git commit --amend --no-edit')
+    );
+  });
 });

@@ -83,13 +83,15 @@ function parseDatabaseAuthority(url: string): { userInfo: string; hostPort: stri
   const schemeIdx = url.indexOf('://');
   if (schemeIdx === -1) return null;
   const afterScheme = url.slice(schemeIdx + 3);
-  const authorityEnd = afterScheme.search(/[/?#]/);
-  const authority = authorityEnd === -1 ? afterScheme : afterScheme.slice(0, authorityEnd);
-  const atIdx = authority.lastIndexOf('@');
+  const slashIdx = afterScheme.indexOf('/');
+  const beforeSlash = slashIdx === -1 ? afterScheme : afterScheme.slice(0, slashIdx);
+  const atIdx = beforeSlash.indexOf('@');
   if (atIdx === -1) return null;
+  const rawHostPort = beforeSlash.slice(atIdx + 1);
+  const hostEnd = rawHostPort.search(/[?#]/);
   return {
-    userInfo: authority.slice(0, atIdx),
-    hostPort: authority.slice(atIdx + 1),
+    userInfo: beforeSlash.slice(0, atIdx),
+    hostPort: hostEnd === -1 ? rawHostPort : rawHostPort.slice(0, hostEnd),
   };
 }
 
