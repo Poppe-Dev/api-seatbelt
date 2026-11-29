@@ -172,6 +172,12 @@ export async function enrichFindingsWithGit(
       ])
     : [null, null];
 
+  let headIsOnRemote = false;
+  if (headContent !== null && remoteContent === null) {
+    const remoteBranches = await runGit(repoRoot, ['branch', '-r', '--contains', 'HEAD']);
+    headIsOnRemote = remoteBranches.ok && remoteBranches.stdout.trim().length > 0;
+  }
+
   // If the file exists in HEAD, peek at HEAD~1 once to tell whether the latest commit introduced the secret
   const parentContent =
     headContent !== null ? await readGitBlob(repoRoot, `HEAD~1:${gitRelPath}`) : null;
@@ -180,7 +186,7 @@ export async function enrichFindingsWithGit(
   let priorEnvContent: string | null = null;
   let priorEnvWasPushed = false;
   if (isEnvSecretFile(gitRelPath) && headContent === null) {
-      const histRes = await runGit(repoRoot, [
+    const histRes = await runGit(repoRoot, [
       'log',
       '-n',
       '1',
@@ -213,6 +219,7 @@ export async function enrichFindingsWithGit(
     const inRemote =
       f.category !== 'browser-sdk' &&
       ((remoteContent !== null && remoteContent.includes(needle)) ||
+        (headIsOnRemote && inHead) ||
         (inPriorEnv && priorEnvWasPushed));
     const isLatestCommitHead =
       inHead && (parentContent === null || !parentContent.includes(needle));
@@ -247,12 +254,14 @@ export async function enrichFindingsWithGit(
 export function subscribeToGitState(onChange: () => void): vscode.Disposable {
   const disposables: vscode.Disposable[] = [];
   let timer: NodeJS.Timeout | undefined;
+  let disposed = false;
 
   const triggerDebounced = (): void => {
+    if (disposed) return;
     if (timer) clearTimeout(timer);
     timer = setTimeout(() => {
       timer = undefined;
-      onChange();
+      if (!disposed) onChange();
     }, 300);
   };
 
@@ -271,10 +280,14 @@ export function subscribeToGitState(onChange: () => void): vscode.Disposable {
     if (!gitExt) return;
     try {
       const exportsObj = gitExt.isActive ? gitExt.exports : await gitExt.activate();
+      if (disposed) return;
       const api = exportsObj?.getAPI?.(1);
       if (!api) return;
 
-      const watchRepo = (repo: { state?: { onDidChange?: (cb: () => void) => vscode.Disposable } }) => {
+      const watchRepo = (repo: {
+        state?: { onDidChange?: (cb: () => void) => vscode.Disposable };
+      }) => {
+        if (disposed) return;
         if (repo?.state?.onDidChange) {
           disposables.push(repo.state.onDidChange(triggerDebounced));
         }
@@ -297,6 +310,7 @@ export function subscribeToGitState(onChange: () => void): vscode.Disposable {
 
   return {
     dispose: () => {
+      disposed = true;
       if (timer) clearTimeout(timer);
       for (const d of disposables) {
         d.dispose();

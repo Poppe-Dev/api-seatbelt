@@ -305,9 +305,10 @@ export function scanContentInternal(input: ScanInput): InternalFinding[] {
       const isFrontendTrap =
         rule.category === 'browser-sdk' ? true : isFrontendBundleTrap(filePath, lineText);
 
-      // Google AIza & Supabase publishable keys are only public-ambiguous in frontend contexts
+      // Google AIza is public-ambiguous only in frontend contexts; Supabase publishable keys always are
       const publicAmbiguous =
-        Boolean(rule.publicAmbiguous) && isFrontendPublicKeyContext(filePath, lineText);
+          Boolean(rule.publicAmbiguous) &&
+          (rule.id !== 'google-api-key' || isFrontendPublicKeyContext(filePath, lineText));
 
       const rawMatch: RawMatch = {
         ruleId: rule.id,
