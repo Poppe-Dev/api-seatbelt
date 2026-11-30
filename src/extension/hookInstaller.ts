@@ -150,7 +150,7 @@ export async function installPreCommitHook(context: vscode.ExtensionContext): Pr
     existing = null;
   }
 
-  if (existing === null) {
+  if (existing === null || existing.trim().length === 0) {
     await fs.copyFile(bundleSrc, hookRunnerDest);
     await fs.mkdir(hooksDir, { recursive: true });
     // Strict LF (\n) line endings so Git Bash on Windows executes cleanly

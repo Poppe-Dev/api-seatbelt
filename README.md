@@ -51,7 +51,7 @@ Instead of screaming at every file, API Seatbelt checks your Git state and code 
 | :--- | :--- | :--- |
 | **Clean** | Private key inside a Git-ignored, untracked, never-committed `.env*` file | Stays completely silent (`Seatbelt: Clean` in the Status Bar) |
 | **Medium** | Public-ambiguous frontend key (`AIza...`, Supabase publishable) in client code | Yellow squiggle + reminder to verify domain restrictions (or move to `.env` if it's a private Gemini key) |
-| **High** | Key hardcoded in source/config files, or `.env*` missing from `.gitignore` / staged | Red squiggle + plain-English fix (plus a one-click `.gitignore` Quick Fix & `git reset HEAD` helper) |
+| **High** | Key hardcoded in source/config files, or `.env*` missing from `.gitignore` / staged | Red squiggle + plain-English fix (plus a one-click `.gitignore` Quick Fix & `git rm --cached` helper) |
 | **Critical** | Frontend bundle trap (`NEXT_PUBLIC_`, `VITE_`, `dangerouslyAllowBrowser: true`) or committed locally in Git history | Red squiggle + exact recovery steps (warns that `git rm --cached` does **not** erase Git history) |
 | **Emergency** | Secret confirmed pushed to a remote repository | Opens the **3-Step Panic Card** with direct links to revoke the key and check billing immediately |
 
@@ -59,7 +59,7 @@ Instead of screaming at every file, API Seatbelt checks your Git state and code 
 
 ## Key Features
 
-* **One-Click `.gitignore` Quick Fix:** Click the lightbulb on an unignored `.env` file to add it (or `.env*` while keeping `.env.example`) cleanly to `.gitignore`—and get a copyable `git reset HEAD` command if it's already staged.
+* **One-Click `.gitignore` Quick Fix:** Click the lightbulb on an unignored `.env` file to add it (or `.env*` while keeping `.env.example`) cleanly to `.gitignore`—and get a copyable `git rm --cached` command if it's already staged.
 * **The 3-Step Panic Card:** If a key is already pushed, API Seatbelt opens a calm recovery checklist:
   1. **Revoke/delete the old key first** (creating a new key does *not* disable the leaked one).
   2. **Check usage & set a hard spending cap** (with direct links to official provider key and billing dashboards).
@@ -112,6 +112,8 @@ Open the Command Palette (`Ctrl+Shift+P` / `Cmd+Shift+P`) and search for **API S
 This is a community side project built to help folks avoid costly mistakes. If you hit a false positive, find a bug, or want another key format supported, please open an issue on GitHub:
 
 👉 **[Report a Bug or Request a Provider](https://github.com/Poppe-Dev/api-seatbelt/issues)**
+
+---
 ---
 
 ## License

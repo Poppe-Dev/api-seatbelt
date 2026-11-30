@@ -10,6 +10,7 @@ export interface GitFileStatus {
   isGitRepo: boolean;
   isIgnored: boolean;
   isStaged: boolean;
+  isTracked: boolean;
   inHead: boolean;
   inRemote: boolean;
   /** True if an ignored .env* file previously existed in Git history (e.g. after git rm --cached). */

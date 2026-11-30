@@ -13,6 +13,7 @@ const IGNORED_CLEAN_GIT: GitFileStatus = {
   isGitRepo: true,
   isIgnored: true,
   isStaged: false,
+  isTracked: false,
   inHead: false,
   inRemote: false,
   hadPriorEnvHistory: false,
@@ -226,7 +227,7 @@ describe('API Seatbelt core scanner', () => {
     });
     assert.equal(staged.length, 1);
     assert.equal(staged[0].risk, 'high');
-    assert.ok(staged[0].message.includes('git reset -- "client/.env"'));
+    assert.ok(staged[0].message.includes('git rm --cached -- "client/.env"'));
 
     const pushed = scanContent({
       filePath: 'client/.env',
@@ -417,5 +418,99 @@ describe('API Seatbelt core scanner', () => {
     assert.ok(
       findings[0].message.includes('git rm --cached ".env" && git commit --amend --no-edit')
     );
+  });
+
+  it('ignores template-variable database URLs in docker-compose and CI configs', () => {
+    const findings = scanContent({
+      filePath: 'docker-compose.yml',
+      content: [
+        'DATABASE_URL: postgres://admin:mySecret99@${DB_HOST}:5432/app',
+        'REDIS_URL: redis://:mySecret99@$REDIS_HOST:6379',
+        'STAGING_DB: postgresql://admin:mySecret99@db-${ENV}.internal:5432/app',
+      ].join('\n'),
+    });
+    assert.equal(findings.length, 0);
+  });
+
+  it('catches indented PEM and encrypted PEM keys inside YAML files', () => {
+    const yaml = [
+      'services:',
+      '  api:',
+      '    environment:',
+      '      PRIVATE_KEY: |',
+      '        -----BEGIN ' + 'RSA PRIVATE KEY-----',
+      '        Proc-Type: 4,ENCRYPTED',
+      '        DEK-Info: AES-128-CBC,0123456789ABCDEF0123456789ABCDEF',
+      '        ',
+      '        MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7',
+    ].join('\n');
+    const findings = scanContent({ filePath: 'docker-compose.yml', content: yaml });
+    assert.equal(findings.length, 1);
+    assert.equal(findings[0].category, 'private-key');
+  });
+
+  it('handles Prettier-wrapped NEXT_PUBLIC_ and GEMINI_ assignments without bleeding across .env lines', () => {
+    const wrappedFrontend = scanContent({
+      filePath: 'src/config.ts',
+      content: `const NEXT_PUBLIC_OPENAI_KEY =\n  "${FAKE_OPENAI}";\n`,
+    });
+    assert.equal(wrappedFrontend.length, 1);
+    assert.equal(wrappedFrontend[0].risk, 'critical');
+
+    const wrappedGemini = scanContent({
+      filePath: 'src/components/Chat.tsx',
+      content: `const GEMINI_API_KEY =\n  "${FAKE_GOOGLE}";\n`,
+    });
+    assert.equal(wrappedGemini.length, 1);
+    assert.equal(wrappedGemini[0].risk, 'high');
+
+    const envLines = scanContent({
+      filePath: '.env',
+      content: `NEXT_PUBLIC_APP_URL=https://example.com\nOPENAI_API_KEY=${FAKE_OPENAI}\n`,
+      gitStatus: IGNORED_CLEAN_GIT,
+    });
+    assert.equal(envLines.length, 1);
+    assert.equal(envLines[0].risk, 'safe');
+  });
+  
+  it('flags an already-tracked .env file as High even when listed in .gitignore', () => {
+    const findings = scanContent({
+      filePath: '.env',
+      content: `OPENAI_API_KEY=${FAKE_OPENAI}\n`,
+      gitStatus: {
+        ...IGNORED_CLEAN_GIT,
+        isTracked: true,
+      },
+    });
+    assert.equal(findings.length, 1);
+    assert.equal(findings[0].risk, 'high');
+    assert.ok(findings[0].message.includes('git rm --cached -- ".env"'));
+  });
+
+  it('ignores $VAR shell passwords in DB URLs while still catching real passwords containing $', () => {
+    const templateFindings = scanContent({
+      filePath: 'docker-compose.yml',
+      content: 'DATABASE_URL: postgres://admin:$DB_PASS@prod.db.example.com:5432/app\n',
+    });
+    assert.equal(templateFindings.length, 0);
+
+    const realDbUrl = 'postgres://admin:' + 'Pa$sword99!@prod.supabase.co:5432/app';
+    const realFindings = scanContent({
+      filePath: 'src/db.ts',
+      content: `const url = "${realDbUrl}";\n`,
+    });
+    assert.equal(realFindings.length, 1);
+    assert.equal(realFindings[0].risk, 'high');
+  });
+  
+  it('gives prefix-removal advice for public-prefixed AIza keys already inside an ignored .env', () => {
+    const findings = scanContent({
+      filePath: '.env.local',
+      content: `NEXT_PUBLIC_GOOGLE_API_KEY=${FAKE_GOOGLE}\n`,
+      gitStatus: IGNORED_CLEAN_GIT,
+    });
+    assert.equal(findings.length, 1);
+    assert.equal(findings[0].risk, 'medium');
+    assert.ok(findings[0].message.includes('remove the public prefix'));
   });
 });

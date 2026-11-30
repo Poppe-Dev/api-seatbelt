@@ -4,6 +4,7 @@
   "description": "100% offline secret scanner and leak safety net for beginners.",
   "version": "1.0.0",
   "publisher": "poppe-dev",
+  "icon": "assets/icon.png",
   "license": "MIT",
   "repository": {
     "type": "git",

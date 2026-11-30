@@ -129,6 +129,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
     if (keysToClear.size === 0) return;
 
+    let hadFindings = false;
     for (const key of keysToClear) {
       const timer = debounceTimers.get(key);
       if (timer) {
@@ -136,7 +137,9 @@ export function activate(context: vscode.ExtensionContext): void {
         debounceTimers.delete(key);
       }
       scanVersions.delete(key);
-      findingsCache.delete(key);
+      if (findingsCache.delete(key)) {
+        hadFindings = true;
+      }
       trackedMatchUris.delete(key);
       relPathCache.delete(key);
       fileMetaCache.delete(key);
@@ -146,8 +149,10 @@ export function activate(context: vscode.ExtensionContext): void {
       notifier.clearFile(key);
     }
 
-    statusBar.update(findingsCache);
-    panicCard.updateIfOpen(collectPanicItems());
+    if (hadFindings) {
+      statusBar.update(findingsCache);
+      panicCard.updateIfOpen(collectPanicItems());
+    }
   };
 
   const scanUri = async (uri: vscode.Uri): Promise<void> => {
@@ -311,6 +316,13 @@ export function activate(context: vscode.ExtensionContext): void {
       if (doc.uri.scheme === 'file' && !seen.has(key)) {
         seen.add(key);
         targets.push(doc.uri);
+      }
+    }
+    for (const uri of trackedMatchUris.values()) {
+      const key = uri.toString();
+      if (!seen.has(key)) {
+        seen.add(key);
+        targets.push(uri);
       }
     }
 

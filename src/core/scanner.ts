@@ -123,14 +123,33 @@ export function stripRawValue(finding: InternalFinding): Finding {
   return safe;
 }
 
-function getPrecedingAssignmentContext(lineText: string, column: number): string {
-  const before = lineText.slice(0, Math.max(0, column - 1));
+function cutAfterDelimiter(text: string): string {
   const sepIdx = Math.max(
-    before.lastIndexOf(','),
-    before.lastIndexOf('{'),
-    before.lastIndexOf(';')
+    text.lastIndexOf(','),
+    text.lastIndexOf('{'),
+    text.lastIndexOf(';')
   );
-  return sepIdx === -1 ? before : before.slice(sepIdx + 1);
+  return sepIdx === -1 ? text : text.slice(sepIdx + 1);
+}
+
+function getPrecedingAssignmentContext(
+  content: string,
+  lineStarts: number[],
+  line: number,
+  column: number
+): string {
+  const lineText = getLineText(content, lineStarts, line);
+  const before = cutAfterDelimiter(lineText.slice(0, Math.max(0, column - 1)));
+  // If Prettier wrapped the value onto a new line after `=`, `:`, or `(`,
+  // inspect the previous line for the variable/property name.
+  if (line > 1 && /^\s*['"`(]*$/.test(before)) {
+    const prevLine = getLineText(content, lineStarts, line - 1);
+    const prevTail = cutAfterDelimiter(prevLine).trimEnd();
+    if (/[=:(]$/.test(prevTail)) {
+      return `${prevTail} ${before}`;
+    }
+  }
+  return before;
 }
 
 function isFrontendBundleTrap(filePath: string, assignmentContext: string): boolean {
@@ -238,13 +257,25 @@ export function classifyMatch(
 
   // 2. Public-ambiguous keys (Firebase AIza in frontend code, Supabase publishable keys) -> Medium
   if (match.publicAmbiguous) {
-    if (envFile && gitStatus?.isIgnored && !gitStatus.isStaged && !match.isFrontendTrap) {
+    if (
+      envFile &&
+      gitStatus?.isIgnored &&
+      !gitStatus.isStaged &&
+      !gitStatus.isTracked &&
+      !match.isFrontendTrap
+    ) {
       return { risk: 'safe', message: 'Stored safely in an ignored .env file.' };
     }
     if (match.ruleId === 'supabase-publishable') {
       return {
         risk: 'medium',
         message: `Supabase publishable key (${match.maskedValue}) found in ${normalizePath(filePath)}. Publishable keys are safe for client use only when Row Level Security (RLS) is enabled on all tables.`,
+      };
+    }
+    if (envFile && match.isFrontendTrap) {
+      return {
+        risk: 'medium',
+        message: `${match.provider} key (${match.maskedValue}) in ${normalizePath(filePath)} uses a public frontend prefix or browser folder. If this is a private key (like Gemini), remove the public prefix (e.g. NEXT_PUBLIC_/VITE_). If it is a public browser key (Firebase/Maps), verify domain/referrer restrictions in your dashboard.`,
       };
     }
     return {
@@ -283,7 +314,7 @@ export function classifyMatch(
   }
 
   // 6. Safe: non-frontend private key inside a verified .gitignore-protected, untracked, never-committed .env* file
-  if (envFile && gitStatus?.isIgnored && !gitStatus.isStaged) {
+  if (envFile && gitStatus?.isIgnored && !gitStatus.isStaged && !gitStatus.isTracked) {
     return {
       risk: 'safe',
       message: gitStatus.isGitRepo
@@ -292,18 +323,30 @@ export function classifyMatch(
     };
   }
 
-  // 7. High: .env* file is staged or missing from .gitignore
+  // 7. High: .env* file is tracked, staged, or missing from .gitignore
   if (envFile) {
-    if (gitStatus?.isStaged) {
+    if (gitStatus?.isTracked) {
       if (gitStatus.isIgnored) {
         return {
           risk: 'high',
-          message: `${match.provider} secret (${match.maskedValue}) is in a staged .env file (already listed in .gitignore). Unstage it with: git reset -- "${normalizePath(filePath)}"`,
+          message: `${match.provider} secret (${match.maskedValue}) is inside ${normalizePath(filePath)}, which is still tracked by Git (so .gitignore will not protect it). Untrack it with: git rm --cached -- "${normalizePath(filePath)}"`,
         };
       }
       return {
         risk: 'high',
-        message: `${match.provider} secret (${match.maskedValue}) is in a staged .env file. Add it to .gitignore and unstage it with: git reset -- "${normalizePath(filePath)}"`,
+        message: `${match.provider} secret (${match.maskedValue}) is inside ${normalizePath(filePath)}, which is tracked by Git. Add it to .gitignore and untrack it with: git rm --cached -- "${normalizePath(filePath)}"`,
+      };
+    }
+    if (gitStatus?.isStaged) {
+      if (gitStatus.isIgnored) {
+        return {
+          risk: 'high',
+          message: `${match.provider} secret (${match.maskedValue}) is in a staged .env file (already listed in .gitignore). Unstage it with: git rm --cached -- "${normalizePath(filePath)}"`,
+        };
+      }
+      return {
+        risk: 'high',
+        message: `${match.provider} secret (${match.maskedValue}) is in a staged .env file. Add it to .gitignore and unstage it with: git rm --cached -- "${normalizePath(filePath)}"`,
       };
     }
     if (gitStatus && !gitStatus.isGitRepo) {
@@ -355,7 +398,7 @@ export function scanContentInternal(input: ScanInput): InternalFinding[] {
 
       if (rule.category === 'database-url') {
         const password = extractDatabasePassword(rawValue);
-        if (!password || isLikelyPlaceholder(password)) {
+        if (!password || isLikelyPlaceholder(password) || /^\$[A-Z_][A-Z0-9_]*$/.test(password)) {
           continue;
         }
       } else if (
@@ -378,8 +421,7 @@ export function scanContentInternal(input: ScanInput): InternalFinding[] {
       }
 
       const { line, column } = indexToLineCol(lineStarts, start);
-      const lineText = getLineText(content, lineStarts, line);
-      const assignmentContext = getPrecedingAssignmentContext(lineText, column);
+      const assignmentContext = getPrecedingAssignmentContext(content, lineStarts, line, column);
       const isFrontendTrap =
         rule.category === 'browser-sdk'
           ? true

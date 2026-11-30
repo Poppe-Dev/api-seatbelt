@@ -12,11 +12,24 @@ const STAGED_GIT_STATUS: GitFileStatus = {
   isGitRepo: true,
   isIgnored: false,
   isStaged: true,
+  isTracked: false,
   inHead: false,
   inRemote: false,
   hadPriorEnvHistory: false,
   isLatestCommitHead: false,
 };
+
+function hasHeadCommit(): boolean {
+  try {
+    execFileSync('git', ['rev-parse', '--verify', '-q', 'HEAD'], {
+      stdio: 'ignore',
+      windowsHide: true,
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 function getStagedFiles(): string[] {
   const out = execFileSync(
@@ -110,14 +123,18 @@ function main(): void {
   if (warnings.length > 0) {
     console.error('[API Seatbelt] Also noticed (non-blocking frontend key check):');
     for (const { filePath, finding } of warnings) {
-      console.error(`  - ${filePath}:${finding.line} (${finding.provider} ${finding.maskedValue})`);
+      console.error(` - ${filePath}:${finding.line} (${finding.provider} ${finding.maskedValue})`);
     }
     console.error('');
   }
 
+  const unstageHint = hasHeadCommit()
+    ? 'git reset -- "<file>"'
+    : 'git rm --cached -- "<file>"';
+
   console.error('How to fix:');
   console.error('  1. Move secrets into a Git-ignored .env file (without NEXT_PUBLIC_/VITE_ prefixes).');
-  console.error('  2. Unstage accidental files with: git reset -- "<file>"');
+  console.error(`  2. Unstage accidental files with: ${unstageHint}`);
   console.error('  3. Do NOT bypass with --no-verify. Remove or rotate the secret before committing.\n');
   process.exit(1);
 }

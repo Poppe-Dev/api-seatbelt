@@ -90,7 +90,7 @@ function parseDatabaseAuthority(url: string): { userInfo: string; hostPort: stri
   const rawHostPort = beforeSlash.slice(atIdx + 1);
   const hostEnd = rawHostPort.search(/[?#]/);
   let hostPort = hostEnd === -1 ? rawHostPort : rawHostPort.slice(0, hostEnd);
-  if (!hostPort.startsWith('[')) {
+  if (!hostPort.startsWith('[') && !hostPort.includes('${')) {
     hostPort = hostPort.replace(/[.,;:\]}]+$/, '');
   }
   return {
@@ -111,6 +111,11 @@ export function isLocalDatabaseUrl(url: string): boolean {
   const parsed = parseDatabaseAuthority(url);
   if (!parsed) return true;
   const { hostPort } = parsed;
+
+  // Treat template-variable hosts like ${DB_HOST} or $DB_HOST as non-secrets
+  if (hostPort.includes('${') || /\$[A-Za-z_]/.test(hostPort)) {
+    return true;
+  }
 
   let host: string;
   if (hostPort.startsWith('[')) {
@@ -305,18 +310,18 @@ export const DETECTION_RULES: DetectionRule[] = [
     provider: 'Database',
     category: 'database-url',
     pattern:
-      /\b(?:postgresql|postgres|mongodb\+srv|mongodb|mysql|rediss|redis):\/\/[^/\s:@'"`]*:[^/\s@'"`]+@(?:\[[0-9a-fA-F:]+\](?::\d+)?(?:\/[^\s'"<>`)\]},;]*)?|[^\s'"<>`)\]},;\[][^\s'"<>`)\]},;]*)(?<![.,;:])/g,
+      /\b(?:postgresql|postgres|mongodb\+srv|mongodb|mysql|rediss|redis):\/\/[^/\s:@'"`]*:[^/\s@'"`]+@(?:\[[0-9a-fA-F:]+\](?::\d+)?(?:\/[^\s'"<>`)\]},;]*)?|(?:[^\s'"<>`)\]},;\[$]|\$\{[^}\s]+\}|\$[A-Za-z_][A-Za-z0-9_]*)+)(?<![.,;:])/g,
     minEntropy: 0,
     validate: (val) => !isLocalDatabaseUrl(val),
   },
 
-  // --- Private Key Blocks (multi-line, encrypted PEM/PGP headers, or escaped \n / \r\n) ---
+  // --- Private Key Blocks (multi-line, indented YAML, encrypted PEM/PGP headers, or escaped \n / \r\n) ---
   {
     id: 'private-key-block',
     provider: 'Private Key',
     category: 'private-key',
     pattern:
-      /-----BEGIN (?:RSA |OPENSSH |EC |DSA |ENCRYPTED |PGP )?PRIVATE KEY(?: BLOCK)?-----(?:\\r\\n|\\n|\r?\n)(?:[A-Za-z0-9-]+:[ \t]*[^\r\n\\]+(?:\\r\\n|\\n|\r?\n))*(?:[ \t]*(?:\\r\\n|\\n|\r?\n))?[A-Za-z0-9+/=\\\r\n]{24,}/g,
+      /-----BEGIN (?:RSA |OPENSSH |EC |DSA |ENCRYPTED |PGP )?PRIVATE KEY(?: BLOCK)?-----(?:\\r\\n|\\n|\r?\n)(?:[ \t]*[A-Za-z0-9-]+:[ \t]*[^\r\n\\]+(?:\\r\\n|\\n|\r?\n))*(?:[ \t]*(?:\\r\\n|\\n|\r?\n))?[ \t]*[A-Za-z0-9+/=]{24,}/g,
     minEntropy: 0,
   },
 

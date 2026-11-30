@@ -22,7 +22,13 @@ export class SeatbeltQuickFixProvider implements vscode.CodeActionProvider {
     _range: vscode.Range,
     context: vscode.CodeActionContext
   ): vscode.CodeAction[] {
-    const seatbeltDiags = context.diagnostics.filter((d) => d.source === 'API Seatbelt');
+    const seatbeltDiags = context.diagnostics.filter(
+      (d) =>
+        d.source === 'API Seatbelt' &&
+        d.code !== 'browser-sdk-danger' &&
+        !d.message.startsWith('CRITICAL:') &&
+        !d.message.startsWith('EMERGENCY:')
+    );
     if (seatbeltDiags.length === 0) return [];
 
     const folder = vscode.workspace.getWorkspaceFolder(document.uri);
@@ -40,14 +46,14 @@ export class SeatbeltQuickFixProvider implements vscode.CodeActionProvider {
     // Already ignored in .gitignore, just needs to be unstaged from the Git index
     if (meta?.isIgnored && meta.isStaged) {
       const unstageFix = new vscode.CodeAction(
-        `API Seatbelt: Copy unstage command (git reset -- "${targetRelPath}")`,
+        `API Seatbelt: Copy unstage command (git rm --cached -- "${targetRelPath}")`,
         vscode.CodeActionKind.QuickFix
       );
       unstageFix.isPreferred = true;
       unstageFix.diagnostics = seatbeltDiags;
       unstageFix.command = {
         command: ADD_TO_GITIGNORE_CMD,
-        title: `Copy git reset command for ${targetRelPath}`,
+        title: `Copy git rm --cached command for ${targetRelPath}`,
         arguments: [targetRoot, targetRelPath, [], true],
       };
       return [unstageFix];
@@ -91,7 +97,7 @@ export async function applyGitignoreQuickFix(
   rulesToAdd: string[],
   wasStaged: boolean
 ): Promise<void> {
-  const unstageCmd = `git reset -- "${relPath}"`;
+  const unstageCmd = `git rm --cached -- "${relPath}"`;
 
   // Unstage-only Quick Fix for a staged .env that is already covered by .gitignore
   if (rulesToAdd.length === 0) {
@@ -130,6 +136,8 @@ export async function applyGitignoreQuickFix(
       if (overriddenByEarlier) {
         rulesToAppend.push(rule);
       }
+    } else if (trimmedLines.slice(lastIdx + 1).some((line) => line.startsWith('!'))) {
+      rulesToAppend.push(rule);
     }
   }
 

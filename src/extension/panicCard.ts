@@ -288,8 +288,10 @@ function buildHtml(items: PanicItem[]): string {
 
 export class PanicCardManager implements vscode.Disposable {
   private panel: vscode.WebviewPanel | undefined;
+  private lastHtml: string | undefined;
 
   public show(items: PanicItem[]): void {
+    const html = buildHtml(items);
     if (this.panel) {
       this.panel.reveal(vscode.ViewColumn.Beside);
     } else {
@@ -301,18 +303,27 @@ export class PanicCardManager implements vscode.Disposable {
       );
       this.panel.onDidDispose(() => {
         this.panel = undefined;
+        this.lastHtml = undefined;
       });
     }
-    this.panel.webview.html = buildHtml(items);
+    if (html !== this.lastHtml) {
+      this.panel.webview.html = html;
+      this.lastHtml = html;
+    }
   }
 
   public updateIfOpen(items: PanicItem[]): void {
     if (!this.panel) return;
-    this.panel.webview.html = buildHtml(items);
+    const html = buildHtml(items);
+    if (html !== this.lastHtml) {
+      this.panel.webview.html = html;
+      this.lastHtml = html;
+    }
   }
 
   public dispose(): void {
     this.panel?.dispose();
     this.panel = undefined;
+    this.lastHtml = undefined;
   }
 }

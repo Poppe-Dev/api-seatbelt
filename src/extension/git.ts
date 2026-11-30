@@ -182,6 +182,7 @@ export async function enrichFindingsWithGit(
       isGitRepo: false,
       isIgnored: localIgnored,
       isStaged: false,
+      isTracked: false,
       inHead: false,
       inRemote: false,
       hadPriorEnvHistory: false,
@@ -200,13 +201,27 @@ export async function enrichFindingsWithGit(
     };
   }
 
-  const repoRoot = topLevel.stdout.trim();
-  const gitRelPath = normalizePath(path.relative(repoRoot, fileFsPath));
+  // Resolve symlinks (macOS /tmp, Windows junctions, symlinked drives) so path.relative never produces ".."
+  const rawRepoRoot = topLevel.stdout.trim();
+  const [repoRoot, realFilePath] = await Promise.all([
+    fs.realpath(rawRepoRoot).catch(() => rawRepoRoot),
+    fs.realpath(fileFsPath).catch(() => fileFsPath),
+  ]);
+  const gitRelPath = normalizePath(path.relative(repoRoot, realFilePath));
 
-  // 1. Check ignore (--no-index so staged files still reflect .gitignore) & staged status
-  const [ignoreRes, stagedRes] = await Promise.all([
+  // 1. Check ignore (--no-index so staged files still reflect .gitignore), staged, & tracked status
+  const [ignoreRes, stagedRes, trackedRes] = await Promise.all([
     runGit(repoRoot, ['check-ignore', '-q', '--no-index', '--', gitRelPath]),
-    runGit(repoRoot, ['diff', '--cached', '--name-only', '--diff-filter=ACMR', '--', gitRelPath]),
+    runGit(repoRoot, [
+      '--literal-pathspecs',
+      'diff',
+      '--cached',
+      '--name-only',
+      '--diff-filter=ACMR',
+      '--',
+      gitRelPath,
+    ]),
+    runGit(repoRoot, ['--literal-pathspecs', 'ls-files', '--error-unmatch', '--', gitRelPath]),
   ]);
 
   const isIgnored = ignoreRes.ok;
@@ -215,33 +230,44 @@ export async function enrichFindingsWithGit(
   // 2. Read HEAD and upstream (@{u}) blobs in memory (only if we have real secrets to check)
   const needsBlobCheck = internalFindings.some((f) => f.category !== 'browser-sdk');
   const [headContent, remoteContent] = needsBlobCheck
-    ? await Promise.all([
-        readGitBlob(repoRoot, `HEAD:${gitRelPath}`),
-        readGitBlob(repoRoot, `@{u}:${gitRelPath}`),
-      ])
-    : [null, null];
+  ? await Promise.all([
+      readGitBlob(repoRoot, `HEAD:${gitRelPath}`),
+      readGitBlob(repoRoot, `@{u}:${gitRelPath}`),
+    ])
+  : [null, null];
 
-  let effectiveRemoteContent = remoteContent;
+const isTracked = trackedRes.ok && headContent !== null;
   let headIsOnRemote = false;
-  if (needsBlobCheck && effectiveRemoteContent === null) {
+  let extraRemoteContent: string | null = null;
+  if (needsBlobCheck) {
     if (headContent !== null) {
       const remoteBranches = await runGit(repoRoot, ['branch', '-r', '--contains', 'HEAD']);
       headIsOnRemote = remoteBranches.ok && remoteBranches.stdout.trim().length > 0;
     }
     if (!headIsOnRemote) {
-      const remoteHist = await runGit(repoRoot, [
-        'log',
-        '-n',
-        '1',
-        '--remotes',
-        '--diff-filter=ACMR',
-        '--format=%H',
-        '--',
-        gitRelPath,
-      ]);
-      const remoteHash = remoteHist.ok ? remoteHist.stdout.trim() : '';
-      if (remoteHash) {
-        effectiveRemoteContent = await readGitBlob(repoRoot, `${remoteHash}:${gitRelPath}`);
+      const anyMissingFromUpstream =
+        remoteContent === null ||
+        internalFindings.some(
+          (f) =>
+            f.category !== 'browser-sdk' &&
+            !remoteContent.includes(normalizeLineEndings(f.rawValue))
+        );
+      if (anyMissingFromUpstream) {
+        const remoteHist = await runGit(repoRoot, [
+          '--literal-pathspecs',
+          'log',
+          '-n',
+          '1',
+          '--remotes',
+          '--diff-filter=ACMR',
+          '--format=%H',
+          '--',
+          gitRelPath,
+        ]);
+        const remoteHash = remoteHist.ok ? remoteHist.stdout.trim() : '';
+        if (remoteHash) {
+          extraRemoteContent = await readGitBlob(repoRoot, `${remoteHash}:${gitRelPath}`);
+        }
       }
     }
   }
@@ -253,15 +279,26 @@ export async function enrichFindingsWithGit(
   if (headContent !== null) {
     const [headParentsRes, lastTouchRes] = await Promise.all([
       runGit(repoRoot, ['rev-list', '--parents', '-n', '1', 'HEAD']),
-      runGit(repoRoot, ['log', '-n', '1', '--format=%H', 'HEAD', '--', gitRelPath]),
+      runGit(repoRoot, [
+        '--literal-pathspecs',
+        'log',
+        '-n',
+        '1',
+        '--format=%H',
+        'HEAD',
+        '--',
+        gitRelPath,
+      ]),
     ]);
     const headParts = headParentsRes.ok ? headParentsRes.stdout.trim().split(/\s+/) : [];
     const headHash = headParts[0] ?? '';
     const isMergeCommit = headParts.length > 2;
-    const touchedInHead = Boolean(headHash) && lastTouchRes.ok && lastTouchRes.stdout.trim() === headHash;
+    const touchedInHead =
+      Boolean(headHash) && lastTouchRes.ok && lastTouchRes.stdout.trim() === headHash;
 
     if (!isMergeCommit && touchedInHead) {
       const priorDiffRes = await runGit(repoRoot, [
+        '--literal-pathspecs',
         'log',
         '--follow',
         '--skip=1',
@@ -284,6 +321,7 @@ export async function enrichFindingsWithGit(
   let priorEnvWasPushed = false;
   if (isEnvSecretFile(gitRelPath) && headContent === null) {
     const histRes = await runGit(repoRoot, [
+      '--literal-pathspecs',
       'log',
       '-n',
       '1',
@@ -315,7 +353,8 @@ export async function enrichFindingsWithGit(
       priorEnvContent.includes(needle);
     const inRemote =
       f.category !== 'browser-sdk' &&
-      ((effectiveRemoteContent !== null && effectiveRemoteContent.includes(needle)) ||
+      ((remoteContent !== null && remoteContent.includes(needle)) ||
+        (extraRemoteContent !== null && extraRemoteContent.includes(needle)) ||
         (headIsOnRemote && inHead) ||
         (inPriorEnv && priorEnvWasPushed));
     const isLatestCommitHead =
@@ -325,10 +364,11 @@ export async function enrichFindingsWithGit(
       isGitRepo: true,
       isIgnored,
       isStaged,
+      isTracked,
       inHead,
       inRemote,
       hadPriorEnvHistory: inPriorEnv,
-      isLatestCommitHead,
+      isLatestCommitHead: isLatestCommitHead,
     };
 
     const { risk, message } = classifyMatch(f, gitRelPath, gitStatus);
@@ -340,7 +380,7 @@ export async function enrichFindingsWithGit(
     isStaged,
     isIgnored,
     isGitRepo: true,
-    isTracked: headContent !== null,
+    isTracked,
     repoRoot,
     gitRelPath,
   };
@@ -398,7 +438,14 @@ export function subscribeToGitState(onChange: () => void): vscode.Disposable {
         }
       }
       if (typeof api.onDidOpenRepository === 'function') {
-        disposables.push(api.onDidOpenRepository(watchRepo));
+        disposables.push(
+          api.onDidOpenRepository(
+            (repo: { state?: { onDidChange?: (cb: () => void) => vscode.Disposable } }) => {
+              watchRepo(repo);
+              triggerDebounced();
+            }
+          )
+        );
       }
     } catch {
       // Built-in Git extension unavailable or disabled; .gitignore watcher still works
