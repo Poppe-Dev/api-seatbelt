@@ -11,12 +11,17 @@ const MARKER_END = '# <<< API SEATBELT HOOK <<<';
 
 const HOOK_SNIPPET = [
   MARKER_START,
-  'SEATBELT_GIT_DIR="$(git rev-parse --git-dir 2>/dev/null)"',
+  'SEATBELT_GIT_DIR="$(git rev-parse --git-common-dir 2>/dev/null || git rev-parse --git-dir 2>/dev/null)"',
   'if [ -n "$SEATBELT_GIT_DIR" ] && [ -f "$SEATBELT_GIT_DIR/api-seatbelt-hook.cjs" ]; then',
   '  SEATBELT_NODE="$(command -v node 2>/dev/null || true)"',
   '  if [ -z "$SEATBELT_NODE" ]; then',
-  '    for p in /opt/homebrew/bin/node /usr/local/bin/node "$HOME/.nvm/current/bin/node" "$HOME/.volta/bin/node" "$HOME/.fnm/current/bin/node"; do',
+  '    for p in /opt/homebrew/bin/node /usr/local/bin/node "$HOME/.volta/bin/node" "$HOME/.fnm/current/bin/node" "$HOME/.nvm/current/bin/node"; do',
   '      if [ -x "$p" ]; then SEATBELT_NODE="$p"; break; fi',
+  '    done',
+  '  fi',
+  '  if [ -z "$SEATBELT_NODE" ]; then',
+  '    for p in "${NVM_DIR:-$HOME/.nvm}/versions/node"/*/bin/node "${NVM_DIR:-$HOME/.nvm}/versions/node"/v[0-9][0-9].*/bin/node; do',
+  '      if [ -x "$p" ]; then SEATBELT_NODE="$p"; fi',
   '    done',
   '  fi',
   '  if [ -n "$SEATBELT_NODE" ]; then',
@@ -28,12 +33,31 @@ const HOOK_SNIPPET = [
   MARKER_END,
 ].join('\n');
 
+const POSIX_SHELL_SHEBANG =
+  /^#!\s*(?:\/usr\/bin\/env\s+(?:-S\s+)?)?(?:\/[^\s]*\/)?(?:sh|bash|dash|zsh|ash|ksh)(?:\s|$)/;
+
+function isShellHook(content: string): boolean {
+  const firstLine = content.split(/\r?\n/, 1)[0]?.trim() ?? '';
+  if (!firstLine.startsWith('#!')) {
+    return true;
+  }
+  return POSIX_SHELL_SHEBANG.test(firstLine);
+}
+
 async function runGit(cwd: string, args: string[]): Promise<string | null> {
   try {
     const { stdout } = await execFileAsync('git', args, { cwd, windowsHide: true });
     return stdout.trim();
   } catch {
     return null;
+  }
+}
+
+async function ensureExecutable(filePath: string): Promise<void> {
+  try {
+    await fs.chmod(filePath, 0o755);
+  } catch {
+    // Best-effort executable bit (Windows Git reads shebang automatically)
   }
 }
 
@@ -75,7 +99,10 @@ export async function installPreCommitHook(context: vscode.ExtensionContext): Pr
     return;
   }
 
-  const rawGitDir = await runGit(repoRoot, ['rev-parse', '--git-dir']);
+  // Use --git-common-dir so linked Git worktrees share the exact same runner location as hooks
+  const rawGitDir =
+    (await runGit(repoRoot, ['rev-parse', '--git-common-dir'])) ??
+    (await runGit(repoRoot, ['rev-parse', '--git-dir']));
   if (!rawGitDir) {
     vscode.window.showErrorMessage('API Seatbelt: Could not locate the .git directory.');
     return;
@@ -136,12 +163,47 @@ export async function installPreCommitHook(context: vscode.ExtensionContext): Pr
       if (refreshed !== existing) {
         await fs.writeFile(preCommitPath, refreshed, 'utf8');
       }
+      await ensureExecutable(preCommitPath);
+      vscode.window.showInformationMessage(
+        'API Seatbelt: Pre-commit hook updated to the latest version.'
+      );
+      return;
     }
-    vscode.window.showInformationMessage(
-      'API Seatbelt: Pre-commit hook updated to the latest version.'
+
+    await ensureExecutable(preCommitPath);
+    const choice = await vscode.window.showWarningMessage(
+      'API Seatbelt updated the offline runner, but could not auto-update .git/hooks/pre-commit because the closing hook marker was edited or removed.',
+      'Copy Snippet'
     );
+    if (choice === 'Copy Snippet') {
+      await vscode.env.clipboard.writeText(HOOK_SNIPPET);
+      vscode.window.showInformationMessage(
+        'Copied the latest hook snippet to your clipboard. Replace the API Seatbelt block in .git/hooks/pre-commit.'
+      );
+    }
     return;
   } else {
+    const shellCompatible = isShellHook(existing);
+    if (!shellCompatible) {
+      const choice = await vscode.window.showWarningMessage(
+        'API Seatbelt found an existing non-shell pre-commit hook.',
+        {
+          modal: true,
+          detail:
+            'Your existing .git/hooks/pre-commit uses a non-shell interpreter (such as Python or Node), so appending shell syntax would break commits. Copy the snippet to invoke API Seatbelt from a shell wrapper or your hook manager.',
+        },
+        'Copy Snippet'
+      );
+      if (choice === 'Copy Snippet') {
+        await fs.copyFile(bundleSrc, hookRunnerDest);
+        await vscode.env.clipboard.writeText(HOOK_SNIPPET);
+        vscode.window.showInformationMessage(
+          'API Seatbelt installed the offline runner in .git/ and copied the snippet to your clipboard.'
+        );
+      }
+      return;
+    }
+
     const hasEarlyExit = /^\s*(?:exit|exec)\b/m.test(existing);
     const detail = hasEarlyExit
       ? 'Your existing pre-commit hook contains an "exit" or "exec" statement — appending at the bottom may never run. "Copy Snippet" lets you paste API Seatbelt above it safely.'
@@ -174,11 +236,7 @@ export async function installPreCommitHook(context: vscode.ExtensionContext): Pr
     await fs.writeFile(preCommitPath, updated, 'utf8');
   }
 
-  try {
-    await fs.chmod(preCommitPath, 0o755);
-  } catch {
-    // Best-effort executable bit (Windows Git reads shebang automatically)
-  }
+  await ensureExecutable(preCommitPath);
 
   vscode.window.showInformationMessage(
     'API Seatbelt: Pre-commit Git hook installed! Staged secrets will now be blocked before commit.'

@@ -2,7 +2,7 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import {
-  isBinaryBuffer,
+  decodeTextBuffer,
   MAX_FILE_BYTES,
   normalizePath,
   scanContentInternal,
@@ -78,9 +78,10 @@ export function activate(context: vscode.ExtensionContext): void {
   const knownUris = new Map<string, vscode.Uri>();
   const debounceTimers = new Map<string, NodeJS.Timeout>();
   const scanVersions = new Map<string, number>();
+  let nextScanVersion = 0;
   let disposed = false;
 
-  const openPanicCardFromCache = (): void => {
+  const collectPanicItems = (): PanicItem[] => {
     const items: PanicItem[] = [];
     for (const [uriKey, list] of findingsCache.entries()) {
       const relPath = relPathCache.get(uriKey) ?? uriKey;
@@ -90,7 +91,11 @@ export function activate(context: vscode.ExtensionContext): void {
         }
       }
     }
-    panicCard.show(items);
+    return items;
+  };
+
+  const openPanicCardFromCache = (): void => {
+    panicCard.show(collectPanicItems());
   };
 
   const notifier = new GroupedNotifier(openPanicCardFromCache);
@@ -142,6 +147,7 @@ export function activate(context: vscode.ExtensionContext): void {
     }
 
     statusBar.update(findingsCache);
+    panicCard.updateIfOpen(collectPanicItems());
   };
 
   const scanUri = async (uri: vscode.Uri): Promise<void> => {
@@ -158,13 +164,13 @@ export function activate(context: vscode.ExtensionContext): void {
 
     const uriKey = uri.toString();
     knownUris.set(uriKey, uri);
-    const version = (scanVersions.get(uriKey) ?? 0) + 1;
+    const version = ++nextScanVersion;
     scanVersions.set(uriKey, version);
 
     let buf: Buffer;
     try {
       const stat = await fs.stat(uri.fsPath);
-      if (disposed || scanVersions.get(uriKey) !== version) return; // <-- 1
+      if (disposed || scanVersions.get(uriKey) !== version) return;
       if (stat.isDirectory()) {
         scanVersions.delete(uriKey);
         knownUris.delete(uriKey);
@@ -176,20 +182,20 @@ export function activate(context: vscode.ExtensionContext): void {
       }
       buf = await fs.readFile(uri.fsPath);
     } catch {
-      if (!disposed && scanVersions.get(uriKey) === version) { // <-- 2
+      if (!disposed && scanVersions.get(uriKey) === version) {
         clearUri(uri);
       }
       return;
     }
 
-    if (disposed || scanVersions.get(uriKey) !== version) return; // <-- 3
+    if (disposed || scanVersions.get(uriKey) !== version) return;
 
-    if (isBinaryBuffer(buf)) {
+    const content = decodeTextBuffer(buf);
+    if (content === null) {
       clearUri(uri);
       return;
     }
 
-    const content = buf.toString('utf8');
     const internalFindings = scanContentInternal({ filePath: relPath, content });
 
     if (internalFindings.length === 0) {
@@ -197,18 +203,21 @@ export function activate(context: vscode.ExtensionContext): void {
       return;
     }
 
-    const { findings, isStaged, isIgnored, isGitRepo, isTracked } = await enrichFindingsWithGit(
-      uri.fsPath,
-      relPath,
-      internalFindings,
-      folder.uri.fsPath
-    );
+    const { findings, isStaged, isIgnored, isGitRepo, isTracked, repoRoot, gitRelPath } =
+      await enrichFindingsWithGit(uri.fsPath, relPath, internalFindings, folder.uri.fsPath);
 
     if (disposed || scanVersions.get(uriKey) !== version) return;
 
     trackedMatchUris.set(uriKey, uri);
     relPathCache.set(uriKey, relPath);
-    fileMetaCache.set(uriKey, { isGitRepo, isStaged, isIgnored, isTracked });
+    fileMetaCache.set(uriKey, {
+      isGitRepo,
+      isStaged,
+      isIgnored,
+      isTracked,
+      repoRoot,
+      gitRelPath,
+    });
 
     const actionable = findings.filter((f) => f.risk !== 'safe');
 
@@ -221,6 +230,7 @@ export function activate(context: vscode.ExtensionContext): void {
     }
 
     statusBar.update(findingsCache);
+    panicCard.updateIfOpen(collectPanicItems());
     notifier.report(uri, relPath, actionable);
   };
 
@@ -239,7 +249,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
     const uriKey = uri.toString();
     knownUris.set(uriKey, uri);
-    scanVersions.set(uriKey, (scanVersions.get(uriKey) ?? 0) + 1);
+    scanVersions.set(uriKey, ++nextScanVersion);
     const existing = debounceTimers.get(uriKey);
     if (existing) {
       clearTimeout(existing);
@@ -251,18 +261,27 @@ export function activate(context: vscode.ExtensionContext): void {
     debounceTimers.set(uriKey, timer);
   };
 
-  const rescanAfterRename = async (uri: vscode.Uri): Promise<void> => {
-    if (uri.scheme !== 'file') return;
+  const rescanCreatedOrRenamed = async (uri: vscode.Uri): Promise<void> => {
+    if (disposed || uri.scheme !== 'file') return;
+    const folder = vscode.workspace.getWorkspaceFolder(uri);
+    if (!folder) return;
+    const relPath = normalizePath(path.relative(folder.uri.fsPath, uri.fsPath));
+    if (!relPath || relPath.startsWith('..') || shouldSkipPath(relPath)) return;
+
     try {
       const stat = await fs.stat(uri.fsPath);
+      if (disposed) return;
       if (stat.isFile()) {
         scheduleScan(uri);
       } else if (stat.isDirectory()) {
+        // Skip traversing newly created ignored directories (e.g., node_modules, dist, .git)
+        if (shouldSkipPath(`${relPath}/_`)) return;
         const files = await vscode.workspace.findFiles(
           new vscode.RelativePattern(uri, '**/*'),
           SKIP_GLOB,
           500
         );
+        if (disposed) return;
         for (const fileUri of files) {
           scheduleScan(fileUri);
         }
@@ -297,25 +316,37 @@ export function activate(context: vscode.ExtensionContext): void {
 
     const CONCURRENCY = 6;
     for (let i = 0; i < targets.length; i += CONCURRENCY) {
+      if (disposed) return;
       await Promise.all(targets.slice(i, i + CONCURRENCY).map((uri) => scanUri(uri)));
     }
   };
 
-  // 1. Save listener
- const onSave = vscode.workspace.onDidSaveTextDocument((doc) => {
+  // 1. Save & open listeners
+  const onSave = vscode.workspace.onDidSaveTextDocument((doc) => {
     scheduleScan(doc.uri);
   });
   const onOpen = vscode.workspace.onDidOpenTextDocument((doc) => {
     scheduleScan(doc.uri);
   });
 
-  // 2. Background disk watcher (catches silent AI agent edits in closed files)
+  // 2. Background disk watcher (catches silent AI agent edits and pasted folders)
   const watcher = vscode.workspace.createFileSystemWatcher('**/*');
-  const onWatcherCreate = watcher.onDidCreate((uri) => scheduleScan(uri));
+  const onWatcherCreate = watcher.onDidCreate((uri) => {
+    void rescanCreatedOrRenamed(uri);
+  });
   const onWatcherChange = watcher.onDidChange((uri) => scheduleScan(uri));
-  const onWatcherDelete = watcher.onDidDelete((uri) => clearUri(uri, true));
+  const onWatcherDelete = watcher.onDidDelete((uri) => {
+    const folder = vscode.workspace.getWorkspaceFolder(uri);
+    if (folder) {
+      const relPath = normalizePath(path.relative(folder.uri.fsPath, uri.fsPath));
+      if (relPath && !relPath.startsWith('..') && shouldSkipPath(relPath)) {
+        return;
+      }
+    }
+    clearUri(uri, true);
+  });
 
-  // 3. Delete & rename cleanup (handles both single files and whole folders)
+  // 3. Delete, rename & multi-root workspace folder cleanup
   const onDelete = vscode.workspace.onDidDeleteFiles((e) => {
     for (const uri of e.files) {
       clearUri(uri, true);
@@ -325,7 +356,16 @@ export function activate(context: vscode.ExtensionContext): void {
   const onRename = vscode.workspace.onDidRenameFiles((e) => {
     for (const { oldUri, newUri } of e.files) {
       clearUri(oldUri, true);
-      void rescanAfterRename(newUri);
+      void rescanCreatedOrRenamed(newUri);
+    }
+  });
+
+  const onWorkspaceFoldersChange = vscode.workspace.onDidChangeWorkspaceFolders((e) => {
+    for (const removed of e.removed) {
+      clearUri(removed.uri, true);
+    }
+    if (e.added.length > 0) {
+      void runHygieneCheck();
     }
   });
 
@@ -341,8 +381,8 @@ export function activate(context: vscode.ExtensionContext): void {
 
   const addGitignoreCmd = vscode.commands.registerCommand(
     ADD_TO_GITIGNORE_CMD,
-    async (workspaceRoot: string, relPath: string, rules: string[], wasStaged: boolean) => {
-      await applyGitignoreQuickFix(workspaceRoot, relPath, rules, wasStaged);
+    async (targetRoot: string, relPath: string, rules: string[], wasStaged: boolean) => {
+      await applyGitignoreQuickFix(targetRoot, relPath, rules, wasStaged);
       revalidateTrackedFiles();
     }
   );
@@ -374,6 +414,7 @@ export function activate(context: vscode.ExtensionContext): void {
     onWatcherDelete,
     onDelete,
     onRename,
+    onWorkspaceFoldersChange,
     gitWatcher,
     quickFixProvider,
     addGitignoreCmd,

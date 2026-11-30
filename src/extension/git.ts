@@ -5,6 +5,7 @@ import { promisify } from 'node:util';
 import * as vscode from 'vscode';
 import {
   classifyMatch,
+  decodeTextBuffer,
   isEnvSecretFile,
   MAX_FILE_BYTES,
   normalizePath,
@@ -46,8 +47,30 @@ async function readGitBlob(repoRoot: string, objectSpec: string): Promise<string
     return null;
   }
 
-  const blob = await runGit(repoRoot, ['show', objectSpec]);
-  return blob.ok ? normalizeLineEndings(blob.stdout) : null;
+  try {
+    const { stdout } = await execFileAsync('git', ['show', objectSpec], {
+      cwd: repoRoot,
+      encoding: 'buffer',
+      maxBuffer: MAX_FILE_BYTES + 1024 * 256,
+      windowsHide: true,
+    });
+    const decoded = decodeTextBuffer(stdout);
+    return decoded !== null ? normalizeLineEndings(decoded) : null;
+  } catch {
+    return null;
+  }
+}
+
+function stripDiffPrefixes(diffOutput: string): string {
+  const lines = normalizeLineEndings(diffOutput).split('\n');
+  const out: string[] = [];
+  for (const line of lines) {
+    if (line.startsWith('+++ ') || line.startsWith('--- ')) continue;
+    if (line.startsWith('+') || line.startsWith('-')) {
+      out.push(line.slice(1));
+    }
+  }
+  return out.join('\n');
 }
 
 function globToRegExp(pattern: string): RegExp {
@@ -79,7 +102,14 @@ async function isEnvIgnoredByLocalGitignore(
   }
 
   const normRel = normalizePath(workspaceRelPath);
-  const baseName = path.posix.basename(normRel);
+  const parts = normRel.split('/');
+  const baseName = parts[parts.length - 1] ?? '';
+  const ancestorNames = parts.slice(0, -1);
+  const ancestorPrefixes: string[] = [];
+  for (let i = 0; i < ancestorNames.length; i++) {
+    ancestorPrefixes.push(ancestorNames.slice(0, i + 1).join('/'));
+  }
+
   let ignored = false;
 
   for (const rawLine of content.split(/\r?\n/)) {
@@ -87,14 +117,31 @@ async function isEnvIgnoredByLocalGitignore(
     if (!line || line.startsWith('#')) continue;
 
     const negated = line.startsWith('!');
-    const pattern = (negated ? line.slice(1) : line).trim();
-    if (!pattern || pattern.endsWith('/')) continue;
+    let pattern = (negated ? line.slice(1) : line).trim();
+    if (!pattern) continue;
+
+    const dirOnly = pattern.endsWith('/');
+    if (dirOnly) {
+      pattern = pattern.slice(0, -1);
+      if (!pattern) continue;
+    }
 
     const anchored = pattern.startsWith('/') || pattern.includes('/');
     const cleanPattern = pattern.startsWith('/') ? pattern.slice(1) : pattern;
-    const target = anchored ? normRel : baseName;
+    const regex = globToRegExp(cleanPattern);
 
-    if (globToRegExp(cleanPattern).test(target)) {
+    let matched = false;
+    if (dirOnly) {
+      matched = anchored
+        ? ancestorPrefixes.some((prefix) => regex.test(prefix))
+        : ancestorNames.some((dir) => regex.test(dir));
+    } else if (anchored) {
+      matched = regex.test(normRel) || ancestorPrefixes.some((prefix) => regex.test(prefix));
+    } else {
+      matched = regex.test(baseName) || ancestorNames.some((dir) => regex.test(dir));
+    }
+
+    if (matched) {
       ignored = !negated;
     }
   }
@@ -117,6 +164,8 @@ export async function enrichFindingsWithGit(
   isIgnored: boolean;
   isGitRepo: boolean;
   isTracked: boolean;
+  repoRoot?: string;
+  gitRelPath?: string;
 }> {
   if (internalFindings.length === 0) {
     return { findings: [], isStaged: false, isIgnored: false, isGitRepo: false, isTracked: false };
@@ -154,9 +203,9 @@ export async function enrichFindingsWithGit(
   const repoRoot = topLevel.stdout.trim();
   const gitRelPath = normalizePath(path.relative(repoRoot, fileFsPath));
 
-  // 1. Check ignore & staged status (fast, path-only)
+  // 1. Check ignore (--no-index so staged files still reflect .gitignore) & staged status
   const [ignoreRes, stagedRes] = await Promise.all([
-    runGit(repoRoot, ['check-ignore', '-q', '--', gitRelPath]),
+    runGit(repoRoot, ['check-ignore', '-q', '--no-index', '--', gitRelPath]),
     runGit(repoRoot, ['diff', '--cached', '--name-only', '--diff-filter=ACMR', '--', gitRelPath]),
   ]);
 
@@ -197,9 +246,38 @@ export async function enrichFindingsWithGit(
     }
   }
 
-  // If the file exists in HEAD, peek at HEAD~1 once to tell whether the latest commit introduced the secret
-  const parentContent =
-    headContent !== null ? await readGitBlob(repoRoot, `HEAD~1:${gitRelPath}`) : null;
+  // Only recommend --amend when HEAD is a non-merge commit that modified this file
+  // AND the secret does not appear anywhere in prior commits of this file (following renames).
+  let canInspectAmendSafety = false;
+  let priorHistoryText = '';
+  if (headContent !== null) {
+    const [headParentsRes, lastTouchRes] = await Promise.all([
+      runGit(repoRoot, ['rev-list', '--parents', '-n', '1', 'HEAD']),
+      runGit(repoRoot, ['log', '-n', '1', '--format=%H', 'HEAD', '--', gitRelPath]),
+    ]);
+    const headParts = headParentsRes.ok ? headParentsRes.stdout.trim().split(/\s+/) : [];
+    const headHash = headParts[0] ?? '';
+    const isMergeCommit = headParts.length > 2;
+    const touchedInHead = Boolean(headHash) && lastTouchRes.ok && lastTouchRes.stdout.trim() === headHash;
+
+    if (!isMergeCommit && touchedInHead) {
+      const priorDiffRes = await runGit(repoRoot, [
+        'log',
+        '--follow',
+        '--skip=1',
+        '-p',
+        '-U0',
+        '--format=',
+        'HEAD',
+        '--',
+        gitRelPath,
+      ]);
+      if (priorDiffRes.ok) {
+        canInspectAmendSafety = true;
+        priorHistoryText = stripDiffPrefixes(priorDiffRes.stdout);
+      }
+    }
+  }
 
   // 3. Catch the "git rm --cached .env" trap on .env* files missing from HEAD
   let priorEnvContent: string | null = null;
@@ -241,7 +319,7 @@ export async function enrichFindingsWithGit(
         (headIsOnRemote && inHead) ||
         (inPriorEnv && priorEnvWasPushed));
     const isLatestCommitHead =
-      inHead && (parentContent === null || !parentContent.includes(needle));
+      inHead && canInspectAmendSafety && !priorHistoryText.includes(needle);
 
     const gitStatus: GitFileStatus = {
       isGitRepo: true,
@@ -253,7 +331,7 @@ export async function enrichFindingsWithGit(
       isLatestCommitHead,
     };
 
-    const { risk, message } = classifyMatch(f, workspaceRelPath, gitStatus);
+    const { risk, message } = classifyMatch(f, gitRelPath, gitStatus);
     return stripRawValue({ ...f, risk, message });
   });
 
@@ -263,6 +341,8 @@ export async function enrichFindingsWithGit(
     isIgnored,
     isGitRepo: true,
     isTracked: headContent !== null,
+    repoRoot,
+    gitRelPath,
   };
 }
 

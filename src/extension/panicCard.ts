@@ -238,7 +238,19 @@ function buildHtml(items: PanicItem[]): string {
       border-radius: 3px;
       font-size: 0.78rem;
       font-weight: 700;
-      background: var(--vscode-errorForeground);
+      background: #b91c1c;
+      color: #ffffff;
+    }
+    .badge.emergency {
+      background: #b91c1c;
+      color: #ffffff;
+    }
+    .badge.critical {
+      background: #c2410c;
+      color: #ffffff;
+    }
+    .badge.high {
+      background: #92400e;
       color: #ffffff;
     }
     .links li { margin: 6px 0; }
@@ -291,6 +303,11 @@ export class PanicCardManager implements vscode.Disposable {
         this.panel = undefined;
       });
     }
+    this.panel.webview.html = buildHtml(items);
+  }
+
+  public updateIfOpen(items: PanicItem[]): void {
+    if (!this.panel) return;
     this.panel.webview.html = buildHtml(items);
   }
 

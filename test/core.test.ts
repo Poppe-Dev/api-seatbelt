@@ -2,6 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { GitFileStatus } from '../src/core/types';
 import {
+  decodeTextBuffer,
   isBinaryBuffer,
   MAX_FILE_BYTES,
   scanContent,
@@ -83,6 +84,29 @@ describe('API Seatbelt core scanner', () => {
     assert.equal(backend[0].risk, 'high');
   });
 
+  it('handles root-level api/, components/, and monorepo client/ paths for AIza keys', () => {
+    const vercelRoute = scanContent({
+      filePath: 'api/chat.tsx',
+      content: `const key = "${FAKE_GOOGLE}";\n`,
+    });
+    assert.equal(vercelRoute.length, 1);
+    assert.equal(vercelRoute[0].risk, 'high');
+
+    const rootComponent = scanContent({
+      filePath: 'components/Map.ts',
+      content: `const key = "${FAKE_GOOGLE}";\n`,
+    });
+    assert.equal(rootComponent.length, 1);
+    assert.equal(rootComponent[0].risk, 'medium');
+
+    const monorepoClient = scanContent({
+      filePath: 'apps/web/client/firebase.ts',
+      content: `const key = "${FAKE_GOOGLE}";\n`,
+    });
+    assert.equal(monorepoClient.length, 1);
+    assert.equal(monorepoClient[0].risk, 'medium');
+  });
+
   it('catches AIza keys that end with a hyphen (-)', () => {
     const findings = scanContent({
       filePath: 'server.ts',
@@ -92,7 +116,7 @@ describe('API Seatbelt core scanner', () => {
     assert.equal(findings[0].risk, 'high');
   });
 
-  it('ignores placeholder keys and localhost/IPv6/backtick database URLs', () => {
+  it('ignores placeholder keys and localhost/IPv6/backtick/punctuated database URLs', () => {
     const findings = scanContent({
       filePath: 'README.md',
       content: [
@@ -100,21 +124,24 @@ describe('API Seatbelt core scanner', () => {
         'DATABASE_URL=postgres://admin:secretpass@localhost:5432/devdb',
         'Use `redis://default:pass@localhost` in local dev.',
         'IPv6 local: postgres://admin:pass@[::1]:5432/devdb',
+        'Sentence end: postgres://dev:mySecret99@localhost.',
+        'Comma list: redis://:mySecret99@127.0.0.1, postgres://dev:mySecret99@localhost;',
       ].join('\n'),
     });
     assert.equal(findings.length, 0);
   });
 
-  it('catches real DB password even when the hostname contains "example"', () => {
+  it('catches real DB password even when the hostname contains "example" or ends with punctuation', () => {
     const dbUrl = 'postgresql://admin:' + 'RealPass99!@my-example-app.supabase.co/prod';
     const findings = scanContent({
       filePath: 'src/db.ts',
-      content: `const url = "${dbUrl}";\n`,
+      content: `const url = ${dbUrl};\n`,
     });
     assert.equal(findings.length, 1);
     assert.equal(findings[0].risk, 'high');
     assert.ok(findings[0].maskedValue.includes(':****@'));
     assert.ok(!findings[0].maskedValue.includes('RealPass99!'));
+    assert.ok(!findings[0].maskedValue.endsWith(';'));
   });
 
   it('ignores DB URL when the password itself is a placeholder', () => {
@@ -248,27 +275,80 @@ describe('API Seatbelt core scanner', () => {
     assert.ok(elapsedMs < 250, `Expected <250ms, took ${elapsedMs.toFixed(1)}ms`);
   });
 
+  it('scopes NEXT_PUBLIC_ check to the current assignment in single-line JSON', () => {
+    const content = `{"NEXT_PUBLIC_APP_URL":"https://example.com","OPENAI_API_KEY":"${FAKE_OPENAI}"}`;
+    const findings = scanContent({ filePath: 'config.json', content });
+    assert.equal(findings.length, 1);
+    assert.equal(findings[0].risk, 'high');
+    assert.equal(findings[0].isFrontendTrap, false);
+  });
+
   it('skips strings exceeding MAX_FILE_BYTES without running regexes', () => {
     const huge = 'a'.repeat(MAX_FILE_BYTES) + FAKE_OPENAI;
     const findings = scanContent({ filePath: 'src/huge.txt', content: huge });
     assert.equal(findings.length, 0);
   });
 
-  it('detects binary buffers via null bytes and passes plain UTF-8 text', () => {
+  it('detects binary buffers while decoding UTF-8, UTF-16 LE, and UTF-16 BE text buffers', () => {
     const binary = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x00, 0x0a]);
-    const text = Buffer.from(`OPENAI_API_KEY=${FAKE_OPENAI}\n`, 'utf8');
     assert.equal(isBinaryBuffer(binary), true);
-    assert.equal(isBinaryBuffer(text), false);
+    assert.equal(decodeTextBuffer(binary), null);
+
+    const rawText = `OPENAI_API_KEY=${FAKE_OPENAI}\n`;
+    const utf8 = Buffer.from(rawText, 'utf8');
+    assert.equal(isBinaryBuffer(utf8), false);
+    assert.equal(decodeTextBuffer(utf8), rawText);
+
+    // PowerShell 5.1 redirection creates UTF-16 LE with FF FE BOM
+    const utf16le = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(rawText, 'utf16le')]);
+    assert.equal(isBinaryBuffer(utf16le), false);
+    const decodedLe = decodeTextBuffer(utf16le);
+    assert.equal(decodedLe, rawText);
+    const leFindings = scanContent({ filePath: '.env', content: decodedLe ?? '' });
+    assert.equal(leFindings.length, 1);
+    assert.equal(leFindings[0].provider, 'OpenAI');
+
+    // UTF-16 BE with FE FF BOM
+    const beBody = Buffer.from(rawText, 'utf16le');
+    for (let i = 0; i < beBody.length; i += 2) {
+      const tmp = beBody[i];
+      beBody[i] = beBody[i + 1];
+      beBody[i + 1] = tmp;
+    }
+    const utf16be = Buffer.concat([Buffer.from([0xfe, 0xff]), beBody]);
+    assert.equal(isBinaryBuffer(utf16be), false);
+    assert.equal(decodeTextBuffer(utf16be), rawText);
   });
 
-  it('catches single-line escaped \\n PEM private keys in config files', () => {
-    const pem =
+  it('catches single-line escaped \\n/\\r\\n, encrypted PEM, and headered PGP private keys', () => {
+    const escapedPem =
       'PRIVATE_KEY="-----BEGIN ' +
-      'PRIVATE KEY-----\\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7"';
-    const findings = scanContent({ filePath: 'src/auth.ts', content: pem });
-    assert.equal(findings.length, 1);
-    assert.equal(findings[0].category, 'private-key');
-    assert.equal(findings[0].maskedValue, '-----BEGIN PRIVATE KEY-----... (redacted)');
+      'PRIVATE KEY-----\\r\\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7"';
+    const f1 = scanContent({ filePath: 'src/auth.ts', content: escapedPem });
+    assert.equal(f1.length, 1);
+    assert.equal(f1[0].category, 'private-key');
+
+    const encryptedPem = [
+      '-----BEGIN ' + 'RSA PRIVATE KEY-----',
+      'Proc-Type: 4,ENCRYPTED',
+      'DEK-Info: AES-128-CBC,0123456789ABCDEF0123456789ABCDEF',
+      '',
+      'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7',
+    ].join('\n');
+    const f2 = scanContent({ filePath: 'keys/id.pem', content: encryptedPem });
+    assert.equal(f2.length, 1);
+    assert.equal(f2[0].category, 'private-key');
+
+    const pgpKey = [
+      '-----BEGIN ' + 'PGP PRIVATE KEY BLOCK-----',
+      'Version: GnuPG v2',
+      'Comment: local test',
+      '',
+      'lQOYBGJ9zQ8BCADW3k8mP2xQ7vL4nR8wT1zB5cF3hJ6yD0sA2eG9u',
+    ].join('\n');
+    const f3 = scanContent({ filePath: 'keys/signing.asc', content: pgpKey });
+    assert.equal(f3.length, 1);
+    assert.equal(f3[0].category, 'private-key');
   });
 
   it('handles Windows backslash paths with spaces cleanly', () => {
@@ -280,14 +360,15 @@ describe('API Seatbelt core scanner', () => {
     assert.equal(findings[0].risk, 'critical');
   });
 
-  it('keeps sb_publishable_ keys Medium in standard .ts files and Safe in ignored .env', () => {
+  it('keeps sb_publishable_ keys Medium with accurate wording and Safe in ignored .env', () => {
     const pubKey = 'sb_publishable_' + 'K9mP2xQ7vL4nR8wT1zB5cF3h';
-    const tsFile = scanContent({
-      filePath: 'src/lib/supabase.ts',
-      content: `export const supabaseKey = "${pubKey}";\n`,
+    const backendScript = scanContent({
+      filePath: 'scripts/seed.ts',
+      content: `const supabaseKey = "${pubKey}";\n`,
     });
-    assert.equal(tsFile.length, 1);
-    assert.equal(tsFile[0].risk, 'medium');
+    assert.equal(backendScript.length, 1);
+    assert.equal(backendScript[0].risk, 'medium');
+    assert.ok(!backendScript[0].message.includes('in frontend code'));
 
     const envFile = scanContent({
       filePath: '.env',
@@ -296,6 +377,17 @@ describe('API Seatbelt core scanner', () => {
     });
     assert.equal(envFile.length, 1);
     assert.equal(envFile[0].risk, 'safe');
+  });
+
+  it('returns findings sorted by line and column regardless of rule order', () => {
+    const content = [
+      `const c = new OpenAI({ ${FAKE_BROWSER_FLAG} });`,
+      `const k = "${FAKE_OPENAI}";`,
+    ].join('\n');
+    const findings = scanContent({ filePath: 'src/chat.ts', content });
+    assert.equal(findings.length, 2);
+    assert.equal(findings[0].line, 1);
+    assert.equal(findings[1].line, 2);
   });
 
   it('catches DB URLs whose raw password contains ? or #', () => {

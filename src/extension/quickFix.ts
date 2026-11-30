@@ -10,6 +10,8 @@ export interface EnvFileMeta {
   isStaged: boolean;
   isIgnored: boolean;
   isTracked: boolean;
+  repoRoot?: string;
+  gitRelPath?: string;
 }
 
 export class SeatbeltQuickFixProvider implements vscode.CodeActionProvider {
@@ -32,7 +34,26 @@ export class SeatbeltQuickFixProvider implements vscode.CodeActionProvider {
     const meta = this.getMeta(document.uri.toString());
     if (meta?.isTracked || (meta?.isIgnored && !meta.isStaged)) return [];
 
-    const exactName = path.posix.basename(relPath);
+    const targetRoot = meta?.repoRoot ?? folder.uri.fsPath;
+    const targetRelPath = meta?.gitRelPath ?? relPath;
+
+    // Already ignored in .gitignore, just needs to be unstaged from the Git index
+    if (meta?.isIgnored && meta.isStaged) {
+      const unstageFix = new vscode.CodeAction(
+        `API Seatbelt: Copy unstage command (git reset -- "${targetRelPath}")`,
+        vscode.CodeActionKind.QuickFix
+      );
+      unstageFix.isPreferred = true;
+      unstageFix.diagnostics = seatbeltDiags;
+      unstageFix.command = {
+        command: ADD_TO_GITIGNORE_CMD,
+        title: `Copy git reset command for ${targetRelPath}`,
+        arguments: [targetRoot, targetRelPath, [], true],
+      };
+      return [unstageFix];
+    }
+
+    const exactName = path.posix.basename(targetRelPath);
     const actions: vscode.CodeAction[] = [];
 
     const exactFix = new vscode.CodeAction(
@@ -44,7 +65,7 @@ export class SeatbeltQuickFixProvider implements vscode.CodeActionProvider {
     exactFix.command = {
       command: ADD_TO_GITIGNORE_CMD,
       title: `Add ${exactName} to .gitignore`,
-      arguments: [folder.uri.fsPath, relPath, [exactName], Boolean(meta?.isStaged)],
+      arguments: [targetRoot, targetRelPath, [exactName], Boolean(meta?.isStaged)],
     };
     actions.push(exactFix);
 
@@ -56,7 +77,7 @@ export class SeatbeltQuickFixProvider implements vscode.CodeActionProvider {
     wildcardFix.command = {
       command: ADD_TO_GITIGNORE_CMD,
       title: 'Add .env* + !.env.example to .gitignore',
-      arguments: [folder.uri.fsPath, relPath, ['.env*', '!.env.example'], Boolean(meta?.isStaged)],
+      arguments: [targetRoot, targetRelPath, ['.env*', '!.env.example'], Boolean(meta?.isStaged)],
     };
     actions.push(wildcardFix);
 
@@ -65,12 +86,23 @@ export class SeatbeltQuickFixProvider implements vscode.CodeActionProvider {
 }
 
 export async function applyGitignoreQuickFix(
-  workspaceRoot: string,
+  targetRoot: string,
   relPath: string,
   rulesToAdd: string[],
   wasStaged: boolean
 ): Promise<void> {
-  const gitignorePath = path.join(workspaceRoot, '.gitignore');
+  const unstageCmd = `git reset -- "${relPath}"`;
+
+  // Unstage-only Quick Fix for a staged .env that is already covered by .gitignore
+  if (rulesToAdd.length === 0) {
+    if (wasStaged) {
+      await vscode.env.clipboard.writeText(unstageCmd);
+      vscode.window.showInformationMessage(`Copied unstage command to clipboard: ${unstageCmd}`);
+    }
+    return;
+  }
+
+  const gitignorePath = path.join(targetRoot, '.gitignore');
 
   let existing = '';
   try {
@@ -80,30 +112,55 @@ export async function applyGitignoreQuickFix(
   }
 
   const eol = existing.includes('\r\n') ? '\r\n' : '\n';
-  const existingLines = new Set(existing.split(/\r?\n/).map((line) => line.trim()));
-  const missingRules = rulesToAdd.filter((rule) => !existingLines.has(rule));
+  const trimmedLines = existing.split(/\r?\n/).map((line) => line.trim());
 
-  if (missingRules.length > 0) {
+  // Preserve last-match-wins ordering: if appending a wildcard rule like `.env*` while
+  // `!.env.example` already appears earlier, re-append `!.env.example` after it.
+  const rulesToAppend: string[] = [];
+  for (let i = 0; i < rulesToAdd.length; i++) {
+    const rule = rulesToAdd[i];
+    const lastIdx = trimmedLines.lastIndexOf(rule);
+    if (lastIdx === -1) {
+      rulesToAppend.push(rule);
+    } else if (rule.startsWith('!')) {
+      const preceding = rulesToAdd.slice(0, i);
+      const overriddenByEarlier = preceding.some(
+        (prev) => rulesToAppend.includes(prev) || trimmedLines.lastIndexOf(prev) > lastIdx
+      );
+      if (overriddenByEarlier) {
+        rulesToAppend.push(rule);
+      }
+    }
+  }
+
+  if (rulesToAppend.length > 0) {
     // Always verify trailing newline so we never corrupt the last existing ignore rule
     const needsLeadingNewline = existing.length > 0 && !existing.endsWith('\n');
     const prefix = needsLeadingNewline ? eol : '';
-    const updated = `${existing}${prefix}${missingRules.join(eol)}${eol}`;
+    const updated = `${existing}${prefix}${rulesToAppend.join(eol)}${eol}`;
     await fs.writeFile(gitignorePath, updated, 'utf8');
   }
 
   if (wasStaged) {
-    const unstageCmd = `git reset -- "${relPath}"`;
+    const statusText =
+      rulesToAppend.length > 0
+        ? `API Seatbelt updated .gitignore, but "${relPath}" is still staged for commit.`
+        : `"${relPath}" is already listed in .gitignore, but is still staged for commit.`;
     const choice = await vscode.window.showWarningMessage(
-      `API Seatbelt updated .gitignore, but "${relPath}" is still staged for commit. Run: ${unstageCmd}`,
+      `${statusText} Run: ${unstageCmd}`,
       'Copy Command'
     );
     if (choice === 'Copy Command') {
       await vscode.env.clipboard.writeText(unstageCmd);
       vscode.window.showInformationMessage('Copied unstage command to clipboard.');
     }
+  } else if (rulesToAppend.length > 0) {
+    vscode.window.showInformationMessage(
+      `API Seatbelt added ${rulesToAppend.join(' & ')} to .gitignore.`
+    );
   } else {
     vscode.window.showInformationMessage(
-      `API Seatbelt added ${rulesToAdd.join(' & ')} to .gitignore.`
+      `API Seatbelt: .gitignore already contains ${rulesToAdd.join(' & ')}.`
     );
   }
 }

@@ -3,9 +3,28 @@
   "displayName": "API Seatbelt",
   "description": "100% offline secret scanner and leak safety net for beginners.",
   "version": "1.0.0",
-  "publisher": "frozenbullet",
+  "publisher": "poppe-dev",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Poppe-Dev/api-seatbelt.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Poppe-Dev/api-seatbelt/issues"
+  },
+  "homepage": "https://github.com/Poppe-Dev/api-seatbelt#readme",
+  "keywords": [
+    "api key",
+    "secret scanner",
+    "security",
+    "env",
+    "dotenv",
+    "gitignore",
+    "pre-commit",
+    "offline"
+  ],
   "engines": {
-    "vscode": "^1.146.0"
+    "vscode": "^1.85.0"
   },
   "categories": [
     "Linters",
@@ -32,6 +51,7 @@
     ]
   },
   "scripts": {
+    "vscode:prepublish": "npm run build",
     "typecheck": "tsc --noEmit",
     "build:ext": "esbuild src/extension/index.ts --bundle --outfile=dist/extension.js --external:vscode --format=cjs --platform=node --sourcemap",
     "build:hook": "esbuild src/core/hook-cli.ts --bundle --outfile=dist/api-seatbelt-hook.cjs --format=cjs --platform=node",
@@ -40,7 +60,7 @@
   },
   "devDependencies": {
     "@types/node": "^26.6.11",
-    "@types/vscode": "^1.146.0",
+    "@types/vscode": "^1.85.0",
     "esbuild": "^0.28.2",
     "typescript": "^7.0.2"
   },

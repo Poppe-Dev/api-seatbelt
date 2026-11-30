@@ -55,12 +55,58 @@ export function shouldSkipPath(filePath: string): boolean {
   return parts.slice(0, -1).some((part) => SKIP_DIRS.has(part.toLowerCase()));
 }
 
+function detectUtf16Encoding(buf: Uint8Array): 'utf16le' | 'utf16be' | null {
+  if (buf.length < 2) return null;
+  if (buf[0] === 0xff && buf[1] === 0xfe) {
+    // Exclude UTF-32 LE BOM (FF FE 00 00)
+    if (buf.length >= 4 && buf[2] === 0x00 && buf[3] === 0x00) {
+      return null;
+    }
+    return 'utf16le';
+  }
+  if (buf[0] === 0xfe && buf[1] === 0xff) {
+    return 'utf16be';
+  }
+  return null;
+}
+
 export function isBinaryBuffer(buf: Uint8Array): boolean {
+  const utf16 = detectUtf16Encoding(buf);
+  if (utf16) {
+    // Valid UTF-16 text should not contain 0x0000 NUL code units
+    const limit = Math.min(buf.length - ((buf.length - 2) % 2), 8192);
+    for (let i = 2; i + 1 < limit; i += 2) {
+      if (buf[i] === 0 && buf[i + 1] === 0) return true;
+    }
+    return false;
+  }
   const limit = Math.min(buf.length, 8192);
   for (let i = 0; i < limit; i++) {
     if (buf[i] === 0) return true;
   }
   return false;
+}
+
+/** Decodes UTF-8 (with or without BOM) or UTF-16 LE/BE text buffers; returns null for binary data. */
+export function decodeTextBuffer(buf: Uint8Array): string | null {
+  if (isBinaryBuffer(buf)) return null;
+  const utf16 = detectUtf16Encoding(buf);
+  if (utf16 === 'utf16le') {
+    const usableLen = buf.length - 2 - ((buf.length - 2) % 2);
+    return Buffer.from(buf.buffer, buf.byteOffset + 2, usableLen).toString('utf16le');
+  }
+  if (utf16 === 'utf16be') {
+    const usableLen = buf.length - 2 - ((buf.length - 2) % 2);
+    const swapped = Buffer.allocUnsafe(usableLen);
+    for (let i = 0; i < usableLen; i += 2) {
+      swapped[i] = buf[2 + i + 1];
+      swapped[i + 1] = buf[2 + i];
+    }
+    return swapped.toString('utf16le');
+  }
+  const offset =
+    buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf ? 3 : 0;
+  return Buffer.from(buf.buffer, buf.byteOffset + offset, buf.length - offset).toString('utf8');
 }
 
 export function isEnvSecretFile(filePath: string): boolean {
@@ -77,7 +123,17 @@ export function stripRawValue(finding: InternalFinding): Finding {
   return safe;
 }
 
-function isFrontendBundleTrap(filePath: string, lineText: string): boolean {
+function getPrecedingAssignmentContext(lineText: string, column: number): string {
+  const before = lineText.slice(0, Math.max(0, column - 1));
+  const sepIdx = Math.max(
+    before.lastIndexOf(','),
+    before.lastIndexOf('{'),
+    before.lastIndexOf(';')
+  );
+  return sepIdx === -1 ? before : before.slice(sepIdx + 1);
+}
+
+function isFrontendBundleTrap(filePath: string, assignmentContext: string): boolean {
   const norm = normalizePath(filePath).toLowerCase();
   const inBundleFolder =
     norm.startsWith('public/') ||
@@ -85,28 +141,34 @@ function isFrontendBundleTrap(filePath: string, lineText: string): boolean {
     norm.startsWith('client/src/') ||
     norm.includes('/client/src/');
 
-  return inBundleFolder || FRONTEND_ENV_PREFIX.test(lineText);
+  return inBundleFolder || FRONTEND_ENV_PREFIX.test(assignmentContext);
 }
 
-function isFrontendPublicKeyContext(filePath: string, lineText: string): boolean {
+function isFrontendPublicKeyContext(filePath: string, assignmentContext: string): boolean {
   // Explicit Gemini / Google AI variable names are always private keys
-  if (PRIVATE_GOOGLE_VAR.test(lineText)) {
+  if (PRIVATE_GOOGLE_VAR.test(assignmentContext)) {
     return false;
   }
   // Inside .env* files (e.g. client/.env), only treat as frontend-public if it uses a public prefix or bundle folder
   if (isEnvSecretFile(filePath)) {
-    return isFrontendBundleTrap(filePath, lineText);
+    return isFrontendBundleTrap(filePath, assignmentContext);
   }
   const norm = normalizePath(filePath).toLowerCase();
   // Backend API routes and server scripts are never public browser contexts
-  if (norm.includes('/api/') || /\.(?:py|go|rb|php|java|cs|rs)$/.test(norm)) {
+  if (
+    norm.startsWith('api/') ||
+    norm.includes('/api/') ||
+    /\.(?:py|go|rb|php|java|cs|rs)$/.test(norm)
+  ) {
     return false;
   }
-  if (isFrontendBundleTrap(filePath, lineText)) {
+  if (isFrontendBundleTrap(filePath, assignmentContext)) {
     return true;
   }
   return (
     norm.startsWith('client/') ||
+    norm.includes('/client/') ||
+    norm.startsWith('components/') ||
     norm.includes('/components/') ||
     /\.(?:jsx|tsx|vue|svelte|html)$/.test(norm)
   );
@@ -174,14 +236,20 @@ export function classifyMatch(
     };
   }
 
-  // 2. Public-ambiguous keys (Firebase AIza, Supabase publishable) in frontend code -> Medium
+  // 2. Public-ambiguous keys (Firebase AIza in frontend code, Supabase publishable keys) -> Medium
   if (match.publicAmbiguous) {
-    if (envFile && gitStatus?.isIgnored && !match.isFrontendTrap) {
+    if (envFile && gitStatus?.isIgnored && !gitStatus.isStaged && !match.isFrontendTrap) {
       return { risk: 'safe', message: 'Stored safely in an ignored .env file.' };
+    }
+    if (match.ruleId === 'supabase-publishable') {
+      return {
+        risk: 'medium',
+        message: `Supabase publishable key (${match.maskedValue}) found in ${normalizePath(filePath)}. Publishable keys are safe for client use only when Row Level Security (RLS) is enabled on all tables.`,
+      };
     }
     return {
       risk: 'medium',
-      message: `${match.provider} key (${match.maskedValue}) in frontend code. If this is a private key (like Gemini), move it to an ignored .env file. If it is a public browser key (Firebase/Maps/Supabase), verify domain/referrer restrictions in your dashboard.`,
+      message: `${match.provider} key (${match.maskedValue}) in frontend code. If this is a private key (like Gemini), move it to an ignored .env file. If it is a public browser key (Firebase/Maps), verify domain/referrer restrictions in your dashboard.`,
     };
   }
 
@@ -227,6 +295,12 @@ export function classifyMatch(
   // 7. High: .env* file is staged or missing from .gitignore
   if (envFile) {
     if (gitStatus?.isStaged) {
+      if (gitStatus.isIgnored) {
+        return {
+          risk: 'high',
+          message: `${match.provider} secret (${match.maskedValue}) is in a staged .env file (already listed in .gitignore). Unstage it with: git reset -- "${normalizePath(filePath)}"`,
+        };
+      }
       return {
         risk: 'high',
         message: `${match.provider} secret (${match.maskedValue}) is in a staged .env file. Add it to .gitignore and unstage it with: git reset -- "${normalizePath(filePath)}"`,
@@ -305,13 +379,16 @@ export function scanContentInternal(input: ScanInput): InternalFinding[] {
 
       const { line, column } = indexToLineCol(lineStarts, start);
       const lineText = getLineText(content, lineStarts, line);
+      const assignmentContext = getPrecedingAssignmentContext(lineText, column);
       const isFrontendTrap =
-        rule.category === 'browser-sdk' ? true : isFrontendBundleTrap(filePath, lineText);
+        rule.category === 'browser-sdk'
+          ? true
+          : isFrontendBundleTrap(filePath, assignmentContext);
 
       // Google AIza is public-ambiguous only in frontend contexts; Supabase publishable keys always are
       const publicAmbiguous =
-          Boolean(rule.publicAmbiguous) &&
-          (rule.id !== 'google-api-key' || isFrontendPublicKeyContext(filePath, lineText));
+        Boolean(rule.publicAmbiguous) &&
+        (rule.id !== 'google-api-key' || isFrontendPublicKeyContext(filePath, assignmentContext));
 
       const rawMatch: RawMatch = {
         ruleId: rule.id,
@@ -332,6 +409,7 @@ export function scanContentInternal(input: ScanInput): InternalFinding[] {
     }
   }
 
+  findings.sort((a, b) => a.line - b.line || a.column - b.column);
   return findings;
 }
 

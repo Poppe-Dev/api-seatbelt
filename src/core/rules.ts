@@ -89,9 +89,13 @@ function parseDatabaseAuthority(url: string): { userInfo: string; hostPort: stri
   if (atIdx === -1) return null;
   const rawHostPort = beforeSlash.slice(atIdx + 1);
   const hostEnd = rawHostPort.search(/[?#]/);
+  let hostPort = hostEnd === -1 ? rawHostPort : rawHostPort.slice(0, hostEnd);
+  if (!hostPort.startsWith('[')) {
+    hostPort = hostPort.replace(/[.,;:\]}]+$/, '');
+  }
   return {
     userInfo: beforeSlash.slice(0, atIdx),
-    hostPort: hostEnd === -1 ? rawHostPort : rawHostPort.slice(0, hostEnd),
+    hostPort,
   };
 }
 
@@ -300,17 +304,19 @@ export const DETECTION_RULES: DetectionRule[] = [
     id: 'database-url',
     provider: 'Database',
     category: 'database-url',
-    pattern: /\b(?:postgresql|postgres|mongodb\+srv|mongodb|mysql|rediss|redis):\/\/[^/\s:@'"`]*:[^/\s@'"`]+@[^\s'"<>`)]+/g,
+    pattern:
+      /\b(?:postgresql|postgres|mongodb\+srv|mongodb|mysql|rediss|redis):\/\/[^/\s:@'"`]*:[^/\s@'"`]+@(?:\[[0-9a-fA-F:]+\](?::\d+)?(?:\/[^\s'"<>`)\]},;]*)?|[^\s'"<>`)\]},;\[][^\s'"<>`)\]},;]*)(?<![.,;:])/g,
     minEntropy: 0,
     validate: (val) => !isLocalDatabaseUrl(val),
   },
 
-  // --- Private Key Blocks (multi-line or escaped \n) ---
+  // --- Private Key Blocks (multi-line, encrypted PEM/PGP headers, or escaped \n / \r\n) ---
   {
     id: 'private-key-block',
     provider: 'Private Key',
     category: 'private-key',
-    pattern: /-----BEGIN (?:RSA |OPENSSH |EC |DSA |ENCRYPTED |PGP )?PRIVATE KEY(?: BLOCK)?-----(?:\\n|\r?\n)[A-Za-z0-9+/=\\\r\n]{24,}/g,
+    pattern:
+      /-----BEGIN (?:RSA |OPENSSH |EC |DSA |ENCRYPTED |PGP )?PRIVATE KEY(?: BLOCK)?-----(?:\\r\\n|\\n|\r?\n)(?:[A-Za-z0-9-]+:[ \t]*[^\r\n\\]+(?:\\r\\n|\\n|\r?\n))*(?:[ \t]*(?:\\r\\n|\\n|\r?\n))?[A-Za-z0-9+/=\\\r\n]{24,}/g,
     minEntropy: 0,
   },
 

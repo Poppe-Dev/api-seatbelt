@@ -101,9 +101,9 @@ Instead of screaming at every file, API Seatbelt checks your Git state and code 
 
 Open the Command Palette (`Ctrl+Shift+P` / `Cmd+Shift+P`) and search for **API Seatbelt**:
 
-* `API Seatbelt: Scan Workspace` — Run a workspace hygiene check on `.env*`, AI/IDE configs, and open files.
-* `API Seatbelt: Install Pre-Commit Hook` — Install the standalone offline Git pre-commit blocker for the current repo.
-* `API Seatbelt: Open Panic Card` — Open the 3-Step Leak Recovery Plan anytime.
+- `API Seatbelt: Run Workspace Hygiene Check` — Run a workspace hygiene check on `.env*`, AI/IDE configs, and open files.
+- `API Seatbelt: Install Pre-Commit Git Hook` — Install the standalone offline Git pre-commit blocker for the current repo.
+- `API Seatbelt: Open Emergency Panic Card` — Open the 3-Step Leak Recovery Plan anytime.
 
 ---
 
@@ -111,8 +111,7 @@ Open the Command Palette (`Ctrl+Shift+P` / `Cmd+Shift+P`) and search for **API S
 
 This is a community side project built to help folks avoid costly mistakes. If you hit a false positive, find a bug, or want another key format supported, please open an issue on GitHub:
 
-👉 **[Report a Bug or Request a Provider](https://github.com/<YOUR-GITHUB-USERNAME>/<YOUR-REPO-NAME>/issues)**
-
+👉 **[Report a Bug or Request a Provider](https://github.com/Poppe-Dev/api-seatbelt/issues)**
 ---
 
 ## License

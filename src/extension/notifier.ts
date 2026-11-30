@@ -4,39 +4,77 @@ import { Finding, RiskLevel } from '../core/types';
 
 const GROUP_WINDOW_MS = 500;
 
+const SEVERITY_RANK: Record<RiskLevel, number> = {
+  safe: 0,
+  medium: 1,
+  high: 2,
+  critical: 3,
+  emergency: 4,
+};
+
+interface PendingEntry {
+  key: string;
+  finding: Finding;
+}
+
 interface PendingFileAlert {
   uri: vscode.Uri;
   relPath: string;
-  findings: Finding[];
+  entries: PendingEntry[];
 }
 
 function isAlertable(risk: RiskLevel): boolean {
   return risk === 'high' || risk === 'critical' || risk === 'emergency';
 }
 
-function findingKey(uriKey: string, f: Finding): string {
+function baseFindingKey(uriKey: string, f: Finding): string {
   return `${uriKey}|${f.ruleId}|${f.risk}|${f.maskedValue}`;
+}
+
+function pickPrimaryFinding(entries: PendingEntry[]): Finding {
+  let best = entries[0].finding;
+  for (let i = 1; i < entries.length; i++) {
+    const candidate = entries[i].finding;
+    const rankDiff = SEVERITY_RANK[candidate.risk] - SEVERITY_RANK[best.risk];
+    if (
+      rankDiff > 0 ||
+      (rankDiff === 0 &&
+        (candidate.line < best.line ||
+          (candidate.line === best.line && candidate.column < best.column)))
+    ) {
+      best = candidate;
+    }
+  }
+  return best;
 }
 
 export class GroupedNotifier implements vscode.Disposable {
   private readonly alertedKeys = new Set<string>();
   private readonly pending = new Map<string, PendingFileAlert>();
   private flushTimer: NodeJS.Timeout | undefined;
+  private disposed = false;
 
   constructor(private readonly onOpenPanicCard: () => void) {}
 
   public report(uri: vscode.Uri, relPath: string, findings: Finding[]): void {
+    if (this.disposed) return;
+
     const uriKey = uri.toString();
     const activeKeys = new Set<string>();
-    const newlyTriggered: Finding[] = [];
+    const occurrenceCounts = new Map<string, number>();
+    const newlyTriggered: PendingEntry[] = [];
 
     for (const f of findings) {
       if (!isAlertable(f.risk)) continue;
-      const key = findingKey(uriKey, f);
+      const base = baseFindingKey(uriKey, f);
+      const occ = occurrenceCounts.get(base) ?? 0;
+      occurrenceCounts.set(base, occ + 1);
+      const key = `${base}|#${occ}`;
+
       activeKeys.add(key);
       if (!this.alertedKeys.has(key)) {
         this.alertedKeys.add(key);
-        newlyTriggered.push(f);
+        newlyTriggered.push({ key, finding: f });
       }
     }
 
@@ -51,10 +89,8 @@ export class GroupedNotifier implements vscode.Disposable {
     // Prune resolved or superseded entries from the pending 500ms batch
     const existing = this.pending.get(uriKey);
     if (existing) {
-      existing.findings = existing.findings.filter((f) =>
-        activeKeys.has(findingKey(uriKey, f))
-      );
-      if (existing.findings.length === 0) {
+      existing.entries = existing.entries.filter((entry) => activeKeys.has(entry.key));
+      if (existing.entries.length === 0) {
         this.pending.delete(uriKey);
       }
     }
@@ -70,9 +106,9 @@ export class GroupedNotifier implements vscode.Disposable {
     const current = this.pending.get(uriKey);
     if (current) {
       current.relPath = relPath;
-      current.findings.push(...newlyTriggered);
+      current.entries.push(...newlyTriggered);
     } else {
-      this.pending.set(uriKey, { uri, relPath, findings: [...newlyTriggered] });
+      this.pending.set(uriKey, { uri, relPath, entries: [...newlyTriggered] });
     }
 
     if (this.flushTimer) {
@@ -99,7 +135,7 @@ export class GroupedNotifier implements vscode.Disposable {
 
   private async flush(): Promise<void> {
     this.flushTimer = undefined;
-    if (this.pending.size === 0) return;
+    if (this.disposed || this.pending.size === 0) return;
 
     const batch = Array.from(this.pending.values());
     this.pending.clear();
@@ -110,15 +146,15 @@ export class GroupedNotifier implements vscode.Disposable {
     const folders = new Set<string>();
 
     for (const item of batch) {
-      totalIssues += item.findings.length;
+      totalIssues += item.entries.length;
       folders.add(path.posix.dirname(item.relPath));
-      for (const f of item.findings) {
+      for (const { finding: f } of item.entries) {
         if (f.risk === 'emergency') hasEmergency = true;
         if (f.risk === 'critical') hasCritical = true;
       }
     }
 
-    if (hasEmergency) {
+    if (hasEmergency && !this.disposed) {
       this.onOpenPanicCard();
     }
 
@@ -143,23 +179,26 @@ export class GroupedNotifier implements vscode.Disposable {
 
     if (batch.length === 1) {
       const only = batch[0];
-      const first = only.findings[0];
+      const primary = pickPrimaryFinding(only.entries);
       const countText =
-        only.findings.length === 1
-          ? `${first.provider} issue`
-          : `${only.findings.length} issues`;
+        only.entries.length === 1
+          ? `${primary.provider} issue`
+          : `${only.entries.length} issues`;
       const action = await showAlert(
         `API Seatbelt: ${countText} found in ${only.relPath}`,
         ['Open File', 'Open Problems']
       );
+
+      if (this.disposed) return;
 
       if (action === 'Open Panic Card') {
         this.onOpenPanicCard();
       } else if (action === 'Open File') {
         try {
           const doc = await vscode.workspace.openTextDocument(only.uri);
-          const line = Math.max(0, first.line - 1);
-          const col = Math.max(0, first.column - 1);
+          if (this.disposed) return;
+          const line = Math.max(0, primary.line - 1);
+          const col = Math.max(0, primary.column - 1);
           const pos = new vscode.Position(line, col);
           await vscode.window.showTextDocument(doc, {
             selection: new vscode.Range(pos, pos),
@@ -180,6 +219,8 @@ export class GroupedNotifier implements vscode.Disposable {
       ['Open Problems']
     );
 
+    if (this.disposed) return;
+
     if (action === 'Open Panic Card') {
       this.onOpenPanicCard();
     } else if (action === 'Open Problems') {
@@ -188,6 +229,7 @@ export class GroupedNotifier implements vscode.Disposable {
   }
 
   public dispose(): void {
+    this.disposed = true;
     if (this.flushTimer) {
       clearTimeout(this.flushTimer);
       this.flushTimer = undefined;

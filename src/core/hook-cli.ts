@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import {
-  isBinaryBuffer,
+  decodeTextBuffer,
   MAX_FILE_BYTES,
   normalizePath,
   scanContent,
@@ -66,9 +66,11 @@ function main(): void {
     if (shouldSkipPath(relPath)) continue;
 
     const buf = readStagedBlob(relPath);
-    if (!buf || isBinaryBuffer(buf)) continue;
+    if (!buf) continue;
 
-    const content = buf.toString('utf8');
+    const content = decodeTextBuffer(buf);
+    if (content === null) continue;
+
     const findings = scanContent({
       filePath: relPath,
       content,
