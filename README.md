@@ -97,6 +97,17 @@ Instead of screaming at every file, API Seatbelt checks your Git state and code 
 
 ---
 
+## Installation & Uninstallation
+
+### Install (VS Code Marketplace)
+1. Open VS Code and click the **Extensions** icon in the left sidebar (`Ctrl+Shift+X` / `Cmd+Shift+X`).
+2. Search for **API Seatbelt** (`poppe-dev.api-seatbelt`).
+3. Click **Install**.
+
+Or install directly from your terminal:
+```bash
+code --install-extension poppe-dev.api-seatbelt
+
 ## Commands
 
 Open the Command Palette (`Ctrl+Shift+P` / `Cmd+Shift+P`) and search for **API Seatbelt**:
