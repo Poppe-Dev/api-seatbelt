@@ -2,7 +2,7 @@
   "name": "api-seatbelt",
   "displayName": "API Seatbelt",
   "description": "100% offline secret scanner and leak safety net for beginners.",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "publisher": "poppe-dev",
   "icon": "assets/icon.png",
   "license": "MIT",

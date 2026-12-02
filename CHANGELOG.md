@@ -2,6 +2,16 @@
 
 All notable changes to **API Seatbelt** will be documented in this file.
 
+## [1.0.2] - 2026-12-02
+
+### Added
+- Published to the Open VSX Registry (`poppe-dev.api-seatbelt`) for Cursor, VSCodium, Windsurf, and other VS Code forks.
+- Added Open VSX install instructions and uninstall steps to `README.md`.
+- Added `SECURITY.md` and a GitHub bug report issue template with leak-prevention reminders.
+
+### Fixed
+- Fixed an unclosed Markdown code block in `README.md` that trapped the Commands, Feedback, and License sections inside a code box.
+
 ## [1.0.1] - 2026-12-01
 
 ### Documentation & Cleanup

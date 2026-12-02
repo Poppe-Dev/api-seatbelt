@@ -107,6 +107,15 @@ Instead of screaming at every file, API Seatbelt checks your Git state and code 
 Or install directly from your terminal:
 ```bash
 code --install-extension poppe-dev.api-seatbelt
+```
+
+### Install (Open VSX — Cursor, VSCodium, Windsurf & Forks)
+Search for **API Seatbelt** (`poppe-dev.api-seatbelt`) in your editor's Extensions panel, or install from [Open VSX](https://open-vsx.org/extension/poppe-dev/api-seatbelt).
+
+### Uninstall
+Open the **Extensions** panel, find **API Seatbelt**, click the gear icon, and select **Uninstall**. *(If you installed the optional Git pre-commit hook in a repo, remove `.git/hooks/pre-commit` from that project if you no longer want it.)*
+
+---
 
 ## Commands
 
@@ -124,7 +133,6 @@ This is a community side project built to help folks avoid costly mistakes. If y
 
 👉 **[Report a Bug or Request a Provider](https://github.com/Poppe-Dev/api-seatbelt/issues)**
 
----
 ---
 
 ## License
